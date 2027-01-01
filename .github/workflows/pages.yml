@@ -10,6 +10,7 @@ on:
       - "docs/hero-banner.png"
       - "docs/og-card.png"
       - "docs/sample-skill-card-*.svg"
+      - "assets/icons/favicon.svg"
   workflow_dispatch:
 
 permissions:
@@ -44,6 +45,10 @@ jobs:
           for d in docs/promo docs/screenshots; do
             if [[ -d "$d" ]]; then cp -r "$d" "_site/docs/"; fi
           done
+          if [[ -f "assets/icons/favicon.svg" ]]; then
+            mkdir -p _site/assets/icons
+            cp assets/icons/favicon.svg _site/assets/icons/favicon.svg
+          fi
           touch _site/.nojekyll
 
       - name: Upload Pages artifact

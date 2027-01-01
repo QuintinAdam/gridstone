@@ -23,17 +23,18 @@
 
 ---
 
-## 2. Add a `docs-only` built-in pipeline preset template
+## 2. Promote the existing `docs-only.yml` template to an optional built-in preset
 
 - **Labels:** `good first issue`, `pipeline`, `templates`
 - **Difficulty:** Easy
 - **Package / Files:**
+  - `templates/pipelines/docs-only.yml` *(existing standalone template)*
   - `packages/pipeline/src/presets.ts`
   - `packages/pipeline/src/schema.ts`
   - `packages/pipeline/src/when.ts`
-- **Summary:** Author a lightweight reusable YAML/JSON pipeline preset for documentation PRs (link validation, prose/spell check, diff-scope guard, and PR summary — skipping full test/UI build stages when only `**/*.md` files change). Note: keep the 5 core preset IDs unchanged; add this as an opt-in template alongside the built-in presets.
+- **Summary:** A standalone `templates/pipelines/docs-only.yml` template already exists for scoped documentation PRs (drift check, todo reconciliation, editorial review, and draft PR watch). Wire a documented built-in preset option (or curated opt-in preset entry + `when.changedGlobs` for Markdown/docs paths) and unit tests so users can invoke it without manually importing the YAML template first. Note: keep the 5 core preset IDs unchanged.
 - **Acceptance Criteria:**
-  - Validates cleanly against the Zod pipeline schema and Kahn cycle check.
+  - Reuses or stays consistent with `templates/pipelines/docs-only.yml` and validates cleanly against the Zod pipeline schema and Kahn cycle check.
   - Uses `when.changedGlobs` for Markdown/docs paths.
   - Uses trusted `commandKey` entries only (no raw shell strings).
   - Includes a unit test asserting DAG validation, topological order, and conditional skipping on non-doc diffs.
@@ -90,15 +91,15 @@
 
 ---
 
-## 6. Prototype a Linux system tray wrapper (Tauri or GTK/AppIndicator)
+## 6. Prototype a lightweight non-Electron Linux system tray wrapper (Tauri or GTK/AppIndicator)
 
 - **Labels:** `good first issue`, `desktop`, `linux`, `help wanted`
 - **Difficulty:** Hard (great standalone subproject)
 - **Package / Files:**
-  - `desktop/` (new `desktop/linux/` sibling to `desktop/macos/`)
+  - `desktop/` (new `desktop/linux/` sibling to legacy/experimental `desktop/macos/`)
   - `scripts/` (build script sibling to `scripts/bundle-macos-app.sh`)
   - `packages/cli/src/commands/start.ts` (optional launch hint)
-- **Summary:** Provide a lightweight Linux tray/webview shell mirroring the macOS `WKWebView` + `NSStatusItem` behavior: starts/connects to the local `127.0.0.1` Gridstone daemon, displays the live "Needs You" badge count, and triggers desktop notifications via `libnotify` / DBus.
+- **Summary:** The canonical Electron desktop app (`@gridstone/desktop`) already packages Linux `.AppImage` and `.deb` installers. For users who want a smaller RAM footprint, prototype an optional lightweight Linux tray/webview shell mirroring the legacy/experimental macOS Swift `WKWebView` + `NSStatusItem` shell: starts/connects to the local `127.0.0.1` Gridstone daemon, displays the live "Needs You" badge count, and triggers desktop notifications via `libnotify` / DBus.
 - **Acceptance Criteria:**
   - Connects only to `127.0.0.1` (never opens external listening sockets).
   - Displays live pending approval count in the tray icon/tooltip.

@@ -12,7 +12,7 @@ I built **Gridstone** — an MIT-licensed, local-first command center for runnin
 - Node 22 `node:sqlite` (zero `node-gyp`)
 - Optional 1–99 skill grid — 1-click Stealth Mode
 
-`https://github.com/gridstone-dev/gridstone`
+`https://github.com/QuintinAdam/gridstone`
 
 **Media slots:**
 - Video: `docs/promo/gridstone-launch.mp4`
@@ -93,9 +93,9 @@ Under the hood:
 - Single WAL `state.db` via Node 22 `node:sqlite`
 - `shell: false`, `realpathSync` checks, secret redaction
 - SHA-256 Trust Hash quarantine on `<repo>/.gridstone.json`
-- Native Swift `WKWebView` + menu bar app on macOS (browser + CLI everywhere)
+- Electron desktop app (`@gridstone/desktop` — macOS arm64, Win, Linux; legacy Swift shell in `desktop/macos`)
 
 MIT licensed. Node 22.13+ required. Try it with zero API keys using the `mock` runtime:
-`https://github.com/gridstone-dev/gridstone`
+`https://github.com/QuintinAdam/gridstone`
 
 Feedback, bug reports, and `good-first-issue` PRs welcome.

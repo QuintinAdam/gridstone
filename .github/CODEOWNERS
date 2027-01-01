@@ -1,9 +1,9 @@
 # Default repository owners
-* @gridstone-dev/maintainers
+* @QuintinAdam
 
 # Security-sensitive paths require maintainer review
-/packages/core/src/security/ @gridstone-dev/maintainers
-/packages/core/src/config/ @gridstone-dev/maintainers
-/packages/server/src/auth.ts @gridstone-dev/maintainers
-/.github/workflows/ @gridstone-dev/maintainers
-/SECURITY.md @gridstone-dev/maintainers
+/packages/core/src/security/ @QuintinAdam
+/packages/core/src/config/ @QuintinAdam
+/packages/server/src/auth.ts @QuintinAdam
+/.github/workflows/ @QuintinAdam
+/SECURITY.md @QuintinAdam

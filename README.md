@@ -3,29 +3,46 @@
 
   <h1>Gridstone</h1>
   <p><strong>Local-first, gamified multi-repo AI agent command center.</strong><br />
-  Built on Node.js 22+ <code>node:sqlite</code>, Vue 3, Hono, and a native Swift macOS menu-bar shell — zero <code>node-gyp</code>, zero cloud telemetry.</p>
+  Built on Node.js 22+ <code>node:sqlite</code>, Vue 3, Hono, and an Electron desktop app (<code>@gridstone/desktop</code>) — zero <code>node-gyp</code>, zero cloud telemetry.</p>
 
   <p>
-    <a href="https://github.com/gridstone-dev/gridstone/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/gridstone-dev/gridstone/ci.yml?branch=main&amp;label=CI&amp;style=flat-square&amp;color=3E9B6E" alt="CI Status" /></a>
-    <a href="https://github.com/gridstone-dev/gridstone/actions/workflows/pages.yml"><img src="https://img.shields.io/github/actions/workflow/status/gridstone-dev/gridstone/pages.yml?branch=main&amp;label=Pages&amp;style=flat-square&amp;color=6A96C4" alt="Pages Status" /></a>
-    <a href="https://github.com/gridstone-dev/gridstone/actions/workflows/codeql.yml"><img src="https://img.shields.io/github/actions/workflow/status/gridstone-dev/gridstone/codeql.yml?branch=main&amp;label=CodeQL&amp;style=flat-square&amp;color=C89B3C" alt="CodeQL Status" /></a>
-    <a href="https://securityscorecards.dev/viewer/?uri=github.com/gridstone-dev/gridstone"><img src="https://api.securityscorecards.dev/projects/github.com/gridstone-dev/gridstone/badge" alt="OpenSSF Scorecard" /></a>
+    <a href="https://github.com/QuintinAdam/gridstone/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/QuintinAdam/gridstone/ci.yml?branch=main&amp;label=CI&amp;style=flat-square&amp;color=3E9B6E" alt="CI Status" /></a>
+    <a href="https://github.com/QuintinAdam/gridstone/actions/workflows/pages.yml"><img src="https://img.shields.io/github/actions/workflow/status/QuintinAdam/gridstone/pages.yml?branch=main&amp;label=Pages&amp;style=flat-square&amp;color=6A96C4" alt="Pages Status" /></a>
+    <a href="https://github.com/QuintinAdam/gridstone/actions/workflows/codeql.yml"><img src="https://img.shields.io/github/actions/workflow/status/QuintinAdam/gridstone/codeql.yml?branch=main&amp;label=CodeQL&amp;style=flat-square&amp;color=C89B3C" alt="CodeQL Status" /></a>
+    <a href="https://securityscorecards.dev/viewer/?uri=github.com/QuintinAdam/gridstone"><img src="https://api.securityscorecards.dev/projects/github.com/QuintinAdam/gridstone/badge" alt="OpenSSF Scorecard" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-C89B3C?style=flat-square" alt="MIT License" /></a>
     <img src="https://img.shields.io/badge/Node-%E2%89%A522.13-3E9B6E?style=flat-square" alt="Node 22+" />
     <img src="https://img.shields.io/badge/node--gyp-zero-8BA4C8?style=flat-square" alt="Zero node-gyp" />
   </p>
 
   <p>
+    <a href="#download-desktop-app">Download</a> ·
     <a href="#60-second-quick-start">Quick Start</a> ·
     <a href="#interface-gallery">Gallery</a> ·
     <a href="#runtime-compatibility-matrix">Runtimes</a> ·
     <a href="#customizable-pipelines--guardrails">Pipelines</a> ·
     <a href="#the-8-skill-engineering-grid">8-Skill Grid</a> ·
     <a href="#architecture">Architecture</a> ·
-    <a href="https://gridstone-dev.github.io/gridstone/">Landing Site</a> ·
-    <a href="https://github.com/gridstone-dev/gridstone/wiki">Wiki</a>
+    <a href="https://quintinadam.github.io/gridstone/">Landing Site</a> ·
+    <a href="https://github.com/QuintinAdam/gridstone/wiki">Wiki</a>
   </p>
 </div>
+
+---
+
+## Download Desktop App
+
+Prebuilt installers for **macOS Apple Silicon (`arm64`: `.dmg` / `.zip`)**, **Windows (`.exe`)**, and **Linux (`.AppImage` / `.deb`)** are published on GitHub Releases along with `SHA256SUMS.txt`:
+
+- **[Download latest release → `github.com/QuintinAdam/gridstone/releases/latest`](https://github.com/QuintinAdam/gridstone/releases/latest)**
+
+> **Note for unsigned `v0.1.0` builds:** macOS Gatekeeper may show an unverified developer prompt on first launch. Either **Right-Click → Open** on `Gridstone.app` in `/Applications`, or run:
+>
+> ```bash
+> xattr -cr /Applications/Gridstone.app
+> ```
+>
+> On Windows SmartScreen, choose **More info → Run anyway**. See [`docs/RELEASE_SIGNING.md`](docs/RELEASE_SIGNING.md) for checksum verification, Apple notarization, and Windows signing details.
 
 ---
 
@@ -95,38 +112,44 @@ The name is a quiet triple pun that still reads like a crisp, serious tool on a 
 
 ## 60-Second Quick Start
 
-**Requirements:** Node.js `>= 22.13.0`, pnpm `>= 10.0.0`, Git `>= 2.38` *(optional: Xcode Command Line Tools for macOS `.app`)*.
+**Requirements:** Node.js `>= 22.13.0`, pnpm `>= 11.0.0`, Git `>= 2.38` *(optional: Xcode Command Line Tools only for the legacy/experimental `desktop/macos` Swift shell)*.
 
 ```bash
 # 1. Clone, install & build (zero node-gyp compilation)
-git clone https://github.com/gridstone-dev/gridstone.git
+git clone https://github.com/QuintinAdam/gridstone.git
 cd gridstone
 pnpm install && pnpm build
 
-# 2. Register a repository (or batch-scan a workspace folder)
-gridstone add ~/Code/my-app
-gridstone add ~/Code --scan
+# 2. Safely probe all 9 AI runtimes (read-only, redacted by default)
+node packages/cli/dist/bin.js doctor --redact
 
-# 3. Safely probe all 9 AI runtimes (read-only, redacted by default)
-gridstone doctor --redact
+# 3. Launch in demo mode (deterministic mock runs, no API keys required)
+node packages/cli/dist/bin.js start --demo
 
-# 4. Launch in demo mode (deterministic mock runs, no API keys required)
-gridstone start --demo
+# 4. Register a repository (or batch-scan a workspace folder)
+node packages/cli/dist/bin.js add ~/Code/my-app
+node packages/cli/dist/bin.js add ~/Code --scan
 
 # 5. Export your self-contained 520x220 GitHub profile SVG skill card
-gridstone export-card --out card.svg --theme dark --handle your-handle
+node packages/cli/dist/bin.js export-card --out card.svg --theme dark --handle your-handle
 ```
 
-### Optional: Native macOS Menu-Bar App (`Gridstone.app`)
+> **Optional global `gridstone` command:** Run `(cd packages/cli && npm link)` if you prefer invoking `gridstone` directly without the `node packages/cli/dist/bin.js` prefix.
 
-Zero-dependency Swift `WKWebView` + `NSStatusItem` shell (~2–3s build, ~4 MB bundle, ~40 MB idle RAM):
+### Optional: Build Desktop App from Source (`@gridstone/desktop`)
+
+Canonical cross-platform Electron desktop shell (macOS `arm64`, Windows, and Linux) with tray badge and `electron-updater` support:
 
 ```bash
-bash scripts/build-macos-shell.sh
-bash scripts/bundle-macos-app.sh    # -> dist/Gridstone.app
+pnpm --filter @gridstone/desktop dev         # Build & launch Electron app locally
+pnpm --filter @gridstone/desktop dist:mac    # Build macOS arm64 .dmg / .zip
+pnpm --filter @gridstone/desktop dist:win    # Build Windows .exe
+pnpm --filter @gridstone/desktop dist:linux  # Build Linux .AppImage / .deb
 ```
 
-> **Tip:** Pass `--stealth` to `gridstone start` (or press `Cmd+Shift+S` / `Ctrl+Shift+S` anytime) for clean, neutral corporate engineering terminology. Use `--tailscale` + `gridstone pair --tailscale` to approve runs from the `/m/` mobile PWA.
+*Legacy / experimental:* The zero-dependency Swift `WKWebView` + `NSStatusItem` shell remains in `desktop/macos/` (`bash scripts/build-macos-shell.sh && bash scripts/bundle-macos-app.sh`).
+
+> **Tip:** Pass `--stealth` to `node packages/cli/dist/bin.js start` (or press `Cmd+Shift+S` / `Ctrl+Shift+S` anytime) for clean, neutral corporate engineering terminology. Use `--tailscale` + `node packages/cli/dist/bin.js pair --tailscale` to approve runs from the `/m/` mobile PWA.
 
 ---
 
@@ -166,7 +189,7 @@ Starter templates live under [`templates/`](templates/) — including 5 repo pro
 
 ### Fail-Closed Security & Safety Guardrails
 
-- **Trust Hash Quarantine:** Executable fields (`commands`, `worktreeCommand`) inside repo-local `<repo>/.gridstone.json` stay quarantined until approved by SHA-256 (`repos.trusted_local_hash`). Every command must be a `string[]` argv array executed with `shell: false`.
+- **Trust Hash Quarantine:** Executable fields (`commands`, `worktreeCommand`, `presets`) inside repo-local `<repo>/.gridstone.json` stay quarantined until approved by SHA-256 (`repos.trusted_local_hash`). Every command must be a `string[]` argv array executed with `shell: false`.
 - **Drift Checker (`drift_checker`):** Compares approved plans against diffs using a fast/cheap or local model; pauses runs on `major_drift`.
 - **Todo Reconciliation (`todo_reconcile`):** Blocks completion if required `- [ ]` plan items remain unchecked.
 - **Screenshot & Video PII Audit (`screenshot_pii_audit`):** Scrubs PNG/JPEG/video metadata, runs local OCR (macOS Vision or Linux `tesseract`), scans for keys/emails/phones/cards/private IPs, and quarantines flagged media behind a human `pii_override` gate.
@@ -213,7 +236,8 @@ flowchart TD
     web["@gridstone/web\n(Vue 3 + Vite 6 + Tailwind v4 + /m/ PWA)"]
     server["@gridstone/server\n(Hono HTTP + ws hub + notifications)"]
     cli["@gridstone/cli\n(binary entrypoint + daemon manager)"]
-    desktop["desktop/macos\n(Swift WKWebView + NSStatusItem)"]
+    desktop["@gridstone/desktop\n(Electron — macOS arm64, Win, Linux)"]
+    legacyDesktop["desktop/macos\n(legacy/experimental Swift shell)"]
 
     runtimes --> core
     progression --> core
@@ -227,7 +251,9 @@ flowchart TD
     cli --> core
     cli --> server
     cli --> pipeline
-    desktop -.->|"HTTP/WS to 127.0.0.1"| server
+    desktop --> core
+    desktop --> server
+    legacyDesktop -.->|"HTTP/WS to 127.0.0.1"| server
 ```
 
 Deep dives: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/PIPELINE_SPEC.md`](docs/PIPELINE_SPEC.md) · [`docs/RUNTIME_ADAPTERS.md`](docs/RUNTIME_ADAPTERS.md) · [`docs/PROGRESSION_SPEC.md`](docs/PROGRESSION_SPEC.md) · [`docs/BRAND_GUIDE.md`](docs/BRAND_GUIDE.md)
@@ -237,7 +263,7 @@ Deep dives: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/PIPELINE_SP
 ## Documentation & Community
 
 - **Wiki Guides:** [`docs/wiki/`](docs/wiki/Home.md) — [Quick Start](docs/wiki/Quick-Start-and-Adding-Repos.md) · [9 Runtimes](docs/wiki/Connecting-Claude-Antigravity-and-Pi.md) · [Pipelines & Bank Presets](docs/wiki/Custom-Pipelines-and-Bank-Presets.md) · [8-Skill System & Stealth Mode](docs/wiki/The-8-Skill-System-and-Stealth-Mode.md) · [Ironman Local Guide](docs/wiki/Ironman-Local-Model-Guide.md) · [Mobile & Tailscale](docs/wiki/Mobile-Tailscale-Setup.md) · [Plugins & Themes](docs/wiki/Writing-Plugins-and-Custom-Themes.md)
-- **Interactive Landing Site:** [`docs/site/index.html`](docs/site/index.html) ([GitHub Pages](https://gridstone-dev.github.io/gridstone/))
+- **Interactive Landing Site:** [`docs/site/index.html`](docs/site/index.html) ([GitHub Pages](https://quintinadam.github.io/gridstone/))
 - **Agent Skill:** [`skills/gridstone/SKILL.md`](skills/gridstone/SKILL.md)
 - **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 - **Security:** [SECURITY.md](SECURITY.md)

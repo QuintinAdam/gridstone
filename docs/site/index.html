@@ -4,8 +4,14 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Gridstone — Local-First Multi-Repo AI Agent Command Center</title>
-  <meta name="description" content="Local-first, gamified multi-repo AI agent command center built on Node.js 22+ node:sqlite, Vue 3, Hono, and a native Swift macOS menu-bar shell." />
+  <meta name="description" content="Local-first, gamified multi-repo AI agent command center built on Node.js 22+ node:sqlite, Vue 3, Hono, and an Electron desktop app (@gridstone/desktop)." />
   <meta name="theme-color" content="#0D0F12" />
+  <meta property="og:title" content="Gridstone — Local-First Multi-Repo AI Agent Command Center" />
+  <meta property="og:description" content="Run 9 AI coding runtimes in isolated git worktrees with validated DAG pipelines, Trust Hash quarantine, 1-click Stealth Mode, and an Electron desktop app (@gridstone/desktop)." />
+  <meta property="og:image" content="https://quintinadam.github.io/gridstone/docs/og-card.png" />
+  <meta property="og:type" content="website" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" type="image/svg+xml" href="assets/icons/favicon.svg" />
   <style>
     :root,
     [data-theme="obsidian-stone"] {
@@ -687,9 +693,10 @@
         </p>
 
         <div class="cta-row">
-          <a class="btn btn-primary" href="#quick-start">60-Second Quick Start</a>
-          <a class="btn btn-secondary" href="https://github.com/gridstone-dev/gridstone">GitHub Repository</a>
-          <a class="btn btn-secondary" href="https://github.com/gridstone-dev/gridstone/wiki">Read the Wiki</a>
+          <a class="btn btn-primary" href="https://github.com/QuintinAdam/gridstone/releases/latest">Download Desktop App</a>
+          <a class="btn btn-secondary" href="#quick-start">60-Second Quick Start</a>
+          <a class="btn btn-secondary" href="https://github.com/QuintinAdam/gridstone">GitHub Repository</a>
+          <a class="btn btn-secondary" href="https://github.com/QuintinAdam/gridstone/wiki">Read the Wiki</a>
         </div>
 
         <div class="stats-strip">
@@ -722,7 +729,8 @@
             onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='../promo/gridstone-preview.gif';}else if(this.dataset.fb==='1'){this.dataset.fb='2';this.src='../hero-banner.png';}else{this.style.display='none';}"
           />
           <div class="media-placeholder">
-            Preview clip: <a href="docs/promo/gridstone-launch.mp4"><code>docs/promo/gridstone-launch.mp4</code></a> ·
+            Preview clip: <a id="promo-video-link" href="docs/promo/gridstone-launch.mp4" data-local-href="../promo/gridstone-launch.mp4"><code>gridstone-launch.mp4</code></a>
+            <span style="opacity:0.8;">(staged at <code>docs/promo/gridstone-launch.mp4</code> on Pages, <code>../promo/gridstone-launch.mp4</code> locally)</span> ·
             Press <span class="kbd">⌘⇧S</span> / <span class="kbd">Ctrl+Shift+S</span> to test live Stealth Mode rewriting right on this page.
           </div>
         </div>
@@ -800,7 +808,7 @@
           <div>
             <h2>60-Second Quick Start</h2>
             <p class="section-desc">
-              Requires Node.js <code>&gt;= 22.13.0</code>, pnpm <code>&gt;= 10.0.0</code>, and Git <code>&gt;= 2.38</code>. All state stays inside <code>~/.gridstone/state.db</code>.
+              Requires Node.js <code>&gt;= 22.13.0</code>, pnpm <code>&gt;= 11.0.0</code>, and Git <code>&gt;= 2.38</code>. All state stays inside <code>~/.gridstone/state.db</code>. Optionally run <code>(cd packages/cli &amp;&amp; npm link)</code> for a global <code>gridstone</code> command.
             </p>
           </div>
         </div>
@@ -809,35 +817,35 @@
           <div class="cmd-row">
             <div style="min-width:0;">
               <div class="cmd-meta">1. Clone, install &amp; build (zero node-gyp)</div>
-              <code class="cmd-code" id="cmd-1">git clone https://github.com/gridstone-dev/gridstone.git &amp;&amp; cd gridstone &amp;&amp; pnpm install &amp;&amp; pnpm build</code>
+              <code class="cmd-code" id="cmd-1">git clone https://github.com/QuintinAdam/gridstone.git &amp;&amp; cd gridstone &amp;&amp; pnpm install &amp;&amp; pnpm build</code>
             </div>
             <button type="button" class="copy-btn" data-copy-target="cmd-1">Copy</button>
           </div>
           <div class="cmd-row">
             <div style="min-width:0;">
-              <div class="cmd-meta">2. Auto-detect stack &amp; register a git repository</div>
-              <code class="cmd-code" id="cmd-2">gridstone add ~/Code/my-app</code>
+              <div class="cmd-meta">2. Probe all 9 AI runtimes safely (read-only &amp; redacted)</div>
+              <code class="cmd-code" id="cmd-2">node packages/cli/dist/bin.js doctor --redact</code>
             </div>
             <button type="button" class="copy-btn" data-copy-target="cmd-2">Copy</button>
           </div>
           <div class="cmd-row">
             <div style="min-width:0;">
-              <div class="cmd-meta">3. Probe all 9 AI runtimes safely (read-only &amp; redacted)</div>
-              <code class="cmd-code" id="cmd-3">gridstone doctor --redact</code>
+              <div class="cmd-meta">3. Start daemon in demo mode (deterministic mock data)</div>
+              <code class="cmd-code" id="cmd-3">node packages/cli/dist/bin.js start --demo</code>
             </div>
             <button type="button" class="copy-btn" data-copy-target="cmd-3">Copy</button>
           </div>
           <div class="cmd-row">
             <div style="min-width:0;">
-              <div class="cmd-meta">4. Start daemon in demo mode (deterministic mock data)</div>
-              <code class="cmd-code" id="cmd-4">gridstone start --demo</code>
+              <div class="cmd-meta">4. Auto-detect stack &amp; register a git repository</div>
+              <code class="cmd-code" id="cmd-4">node packages/cli/dist/bin.js add ~/Code/my-app</code>
             </div>
             <button type="button" class="copy-btn" data-copy-target="cmd-4">Copy</button>
           </div>
           <div class="cmd-row">
             <div style="min-width:0;">
               <div class="cmd-meta">5. Export self-contained 520×220 SVG card</div>
-              <code class="cmd-code" id="cmd-5">gridstone export-card --out card.svg --theme dark --handle your-handle</code>
+              <code class="cmd-code" id="cmd-5">node packages/cli/dist/bin.js export-card --out card.svg --theme dark --handle your-handle</code>
             </div>
             <button type="button" class="copy-btn" data-copy-target="cmd-5">Copy</button>
           </div>
@@ -898,11 +906,11 @@
     <div class="container footer-inner">
       <div><strong>Gridstone</strong> — MIT License © 2027 Gridstone Contributors</div>
       <div class="footer-links">
-        <a href="https://github.com/gridstone-dev/gridstone">GitHub</a>
-        <a href="https://github.com/gridstone-dev/gridstone/wiki">Wiki</a>
-        <a href="https://github.com/gridstone-dev/gridstone/blob/main/CONTRIBUTING.md">Contributing</a>
-        <a href="https://github.com/gridstone-dev/gridstone/blob/main/SECURITY.md">Security</a>
-        <a href="https://github.com/gridstone-dev/gridstone/blob/main/CHANGELOG.md">Changelog</a>
+        <a href="https://github.com/QuintinAdam/gridstone">GitHub</a>
+        <a href="https://github.com/QuintinAdam/gridstone/wiki">Wiki</a>
+        <a href="https://github.com/QuintinAdam/gridstone/blob/main/CONTRIBUTING.md">Contributing</a>
+        <a href="https://github.com/QuintinAdam/gridstone/blob/main/SECURITY.md">Security</a>
+        <a href="https://github.com/QuintinAdam/gridstone/blob/main/CHANGELOG.md">Changelog</a>
       </div>
     </div>
   </footer>
@@ -1170,7 +1178,7 @@
         document.getElementById("preset-id").textContent = active.id;
         document.getElementById("preset-worktree").textContent = active.worktree;
         document.getElementById("preset-desc").textContent = active.desc;
-        document.getElementById("preset-cmd").textContent = "gridstone run my-app --preset " + active.id + " --dry-run";
+        document.getElementById("preset-cmd").textContent = "node packages/cli/dist/bin.js run my-app --preset " + active.id + " --dry-run";
 
         const stagesEl = document.getElementById("preset-stages");
         stagesEl.innerHTML = "";
@@ -1294,6 +1302,17 @@
           }
         });
       });
+
+      if (window.location.protocol === "file:") {
+        const promoLink = document.getElementById("promo-video-link");
+        if (promoLink && promoLink.dataset.localHref) {
+          promoLink.href = promoLink.dataset.localHref;
+        }
+        const favicon = document.querySelector('link[rel="icon"]');
+        if (favicon) {
+          favicon.href = "../../assets/icons/favicon.svg";
+        }
+      }
 
       applyStaticCopy();
       renderPresets();

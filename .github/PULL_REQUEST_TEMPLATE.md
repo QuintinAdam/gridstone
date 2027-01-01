@@ -11,7 +11,8 @@
 - [ ] `@gridstone/server`
 - [ ] `@gridstone/web`
 - [ ] `@gridstone/cli`
-- [ ] `desktop/macos`
+- [ ] `@gridstone/desktop`
+- [ ] `desktop/macos` *(legacy/experimental Swift shell)*
 - [ ] `docs/` / `templates/` / `skills/` / `.github/`
 
 ## Security & Consistency Checklist

@@ -1,6 +1,6 @@
 # Gridstone Wiki
 
-Welcome to the official documentation for **Gridstone** (`gridstone`) — a fast, local-first, open-source multi-repo AI agent command center built on Node.js 22+ (`node:sqlite`), Vue 3, Hono, and a native Swift macOS menu-bar shell.
+Welcome to the official documentation for **Gridstone** (`gridstone`) — a fast, local-first, open-source multi-repo AI agent command center built on Node.js 22+ (`node:sqlite`), Vue 3, Hono, and an Electron desktop app (`@gridstone/desktop`, with a legacy/experimental Swift shell in `desktop/macos`).
 
 ## Core Design Principles
 

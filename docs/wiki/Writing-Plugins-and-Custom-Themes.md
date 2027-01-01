@@ -70,7 +70,7 @@ Drop JSON theme files into `~/.gridstone/themes/<theme-id>.json`. Gridstone serv
 
 ### Theme JSON Format
 
-Start from [`templates/themes/slate-amber.json`](https://github.com/gridstone-dev/gridstone/blob/main/templates/themes/slate-amber.json):
+Start from [`templates/themes/slate-amber.json`](https://github.com/QuintinAdam/gridstone/blob/main/templates/themes/slate-amber.json):
 
 ```json
 {

@@ -20,7 +20,8 @@ body:
         - Progression / Plugins / Themes (`@gridstone/progression`)
         - Server / WebSocket / Pairing (`@gridstone/server`)
         - Web UI / Mobile PWA (`@gridstone/web`)
-        - macOS Desktop Shell (`desktop/macos`)
+        - Desktop App (`@gridstone/desktop`)
+        - Legacy/Experimental macOS Swift Shell (`desktop/macos`)
         - Documentation / Templates
     validations:
       required: true

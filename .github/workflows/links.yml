@@ -37,5 +37,5 @@ jobs:
             --exclude-all-private
             --accept 200,429
             --fallback-extensions md
-            ./README.md ./CONTRIBUTING.md ./SECURITY.md ./CODE_OF_CONDUCT.md ./CHANGELOG.md ./docs/site/index.html ./docs/wiki ./skills/gridstone/SKILL.md
+            ./README.md ./CONTRIBUTING.md ./SECURITY.md ./CODE_OF_CONDUCT.md ./CHANGELOG.md ./docs/*.md ./docs/launch/*.md ./docs/site/index.html ./docs/wiki ./skills/gridstone/SKILL.md
           fail: true

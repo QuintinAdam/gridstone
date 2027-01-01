@@ -23,7 +23,7 @@ Show HN: Gridstone – Local-first orchestrator for Claude, Codex, Gemini, Pi, a
 
 Hi HN,
 
-I built **Gridstone** (`https://github.com/gridstone-dev/gridstone`), an MIT-licensed, local-first command center for running coding agents across multiple repositories in isolated git worktrees.
+I built **Gridstone** (`https://github.com/QuintinAdam/gridstone`), an MIT-licensed, local-first command center for running coding agents across multiple repositories in isolated git worktrees.
 
 ### Why I built this
 
@@ -34,7 +34,7 @@ The name is a quiet triple pun: **Skill Grid** (an optional 8-skill mastery layo
 ### Technical highlights
 
 - **Zero native addons (`node:sqlite`):** The entire state store lives in a single WAL-mode SQLite database (`~/.gridstone/state.db`) with 15 `STRICT` tables via Node 22.13+ built-in `node:sqlite` — no `node-gyp`, no C++ toolchain, no external DB server. Config lives in plain JSON (`~/.gridstone/repos.json`, `~/.gridstone/settings.json`, and optional `<repo>/.gridstone.json`).
-- **Thin local server (`Hono` + `ws`):** Binds strictly to `127.0.0.1` (fail-closed) with local cookie auth, WebSocket sequence replay (`noServer: true`), and QR-code pairing (`#code=`) for a responsive `/m/` mobile approval inbox. Wrapped on macOS in a native Swift `WKWebView` shell with a menu bar `NSStatusItem` badge.
+- **Thin local server (`Hono` + `ws`):** Binds strictly to `127.0.0.1` (fail-closed) with local cookie auth, WebSocket sequence replay (`noServer: true`), and QR-code pairing (`#code=`) for a responsive `/m/` mobile approval inbox. Packaged as a cross-platform Electron desktop app (`@gridstone/desktop` for macOS Apple Silicon `arm64`, Windows, and Linux; legacy/experimental Swift `WKWebView` shell kept in `desktop/macos/`).
 - **9 `RuntimeId`s behind one `RuntimeAdapter` contract:** `claude`, `agy`, `pi`, `omp` (sharing `BasePiFamilyAdapter`), `codex`, `gemini`, `ollama`, `local-openai` (works with `mlx_lm.server`, `llama-server`, `vllm`, LM Studio), and an in-process `mock` runtime for deterministic testing and CI. `gridstone doctor` runs strictly read-only auth/health probes in `<= 3s` and never invokes credential-dump commands.
 - **Ironman Mode (Local-Only Barrier):** Toggling Local-Only Mode enforces zero cloud egress in three layers: (1) rejects cloud runtimes (`claude`, `agy`, `codex`, `gemini`) before spawn, (2) validates `ollama`/`local-openai` URLs to loopback only (`127.0.0.1`, `::1`, `localhost`) with `dns.lookup` verification against DNS rebinding and `fetch(..., { redirect: 'error' })`, and (3) strips proxy variables and cloud API keys from child envs while forcing `--offline` on `pi`/`omp`.
 - **Declarative DAG pipelines & guardrails:** Pipelines are YAML/JSON DAGs validated with Zod and cycle-checked with Kahn's topological sort. Five built-in presets cover common flows: `full-quest`, `quick-strike`, `slayer-task`, `clue-trail` (read-only through root-cause verification), and `review-only`. Stages support parallel fan-out lanes, `when` glob conditions (e.g. skipping UI/Browser QA when no frontend files changed), and three built-in checks:
@@ -47,19 +47,19 @@ The name is a quiet triple pun: **Skill Grid** (an optional 8-skill mastery layo
 ### Quick start
 
 ```bash
-git clone https://github.com/gridstone-dev/gridstone.git
+git clone https://github.com/QuintinAdam/gridstone.git
 cd gridstone
 pnpm install && pnpm build
 node packages/cli/dist/bin.js doctor
 node packages/cli/dist/bin.js start
 ```
 
-Requires Node `>= 22.13.0` and `pnpm >= 10`. You can try the full workflow immediately with the built-in `mock` runtime without any API keys.
+Requires Node `>= 22.13.0` and `pnpm >= 11`. You can try the full workflow immediately with the built-in `mock` runtime without any API keys.
 
 ### Honest tradeoffs right now
 
 - **Node 22.13+ requirement:** Built-in `node:sqlite` keeps installation zero-native-build, at the cost of requiring a recent Node 22 release (still marked experimental in some 22.x minor lines).
-- **Desktop shell is macOS-first:** The native `WKWebView` + `NSStatusItem` tray app currently targets macOS. On Linux and Windows, the local web UI + CLI work directly in any browser; native tray wrappers are on our contributor wishlist.
+- **Desktop packaging & signing:** Prebuilt Electron installers (`@gridstone/desktop`) target macOS Apple Silicon (`arm64`), Windows (`.exe`), and Linux (`.AppImage`/`.deb`), and `v0.1.0` builds are unsigned until code-signing/notarization certificates are enabled (Intel macOS users can run via CLI/browser or build from source). The earlier Swift `WKWebView` shell remains in `desktop/macos/` as legacy/experimental.
 - **No cloud sync or team server:** By design, `state.db` is single-user and local-only. Shared team dashboards and RBAC are out of scope for now.
 - **Upstream CLI drift:** Wrapping external coding CLIs (`claude`, `codex`, `gemini`, `agy`, `pi`, `omp`) means flag changes upstream can occasionally break an adapter; we mitigate with capability contracts and read-only `doctor` probes, but it's ongoing maintenance.
 - **Codex interactive approvals:** Unlike runtimes with native JSON/ACP approval transports, `codex` still falls back to PTY handling for interactive prompts.

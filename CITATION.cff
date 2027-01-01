@@ -4,8 +4,8 @@ message: "If you use or reference Gridstone in research, tooling evaluations, or
 type: software
 authors:
   - name: "Gridstone Contributors"
-repository-code: "https://github.com/gridstone-dev/gridstone"
-url: "https://gridstone-dev.github.io/gridstone/"
+repository-code: "https://github.com/QuintinAdam/gridstone"
+url: "https://quintinadam.github.io/gridstone/"
 license: MIT
 version: 0.1.0
 date-released: "2027-01-01"

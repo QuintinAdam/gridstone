@@ -5,9 +5,17 @@
   "type": "module",
   "description": "Local-first, gamified multi-repo AI agent command center.",
   "license": "MIT",
+  "homepage": "https://github.com/QuintinAdam/gridstone",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/QuintinAdam/gridstone.git"
+  },
+  "bugs": {
+    "url": "https://github.com/QuintinAdam/gridstone/issues"
+  },
   "engines": {
     "node": ">=22.13.0",
-    "pnpm": ">=10.0.0"
+    "pnpm": ">=11.0.0"
   },
   "scripts": {
     "build": "tsc -b && pnpm --filter @gridstone/web build",
@@ -19,7 +27,7 @@
     "format": "biome check --write .",
     "e2e": "playwright test",
     "dev": "pnpm --filter @gridstone/cli dev",
-    "clean": "node -e \"const fs=require('fs');for(const p of ['packages/core','packages/runtimes','packages/pipeline','packages/progression','packages/server','packages/cli','packages/web']){fs.rmSync(p+'/dist',{recursive:true,force:true});fs.rmSync(p+'/tsconfig.tsbuildinfo',{force:true});}\""
+    "clean": "node -e \"const fs=require('fs');for(const p of ['packages/core','packages/runtimes','packages/pipeline','packages/progression','packages/server','packages/cli','packages/web','packages/desktop']){fs.rmSync(p+'/dist',{recursive:true,force:true});fs.rmSync(p+'/tsconfig.tsbuildinfo',{force:true});}\""
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",

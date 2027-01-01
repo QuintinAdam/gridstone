@@ -1,7 +1,7 @@
 # Gridstone Master Execution Plan
 
 > **Status:** Phase 0 Complete — Awaiting User Approval before Phase 1
-> **Repository:** `/Users/quintin/Code/gridstone` (100% greenfield, clean-room MIT open-source project)
+> **Repository:** `<repo-root>` (`gridstone` — 100% greenfield, clean-room MIT open-source project)
 
 ---
 
@@ -13,7 +13,7 @@
 | **Phase 1** | Core backend, runtime adapters, pipeline engine, progression engine | 4 parallel isolated git worktrees (`1A`–`1D`) | Unit + integration tests green on every package |
 | **Phase 2** | Web SPA, gamified HUD / Stealth / Mobile `/m/`, Desktop shell & CLI | 3 parallel isolated git worktrees (`2A`–`2C`) | Typecheck, Vite build, Swift `.app` build green |
 | **Phase 3** | Enhance UX/perf + independent E2E + clean-room & security audit | 3 dedicated sessions (`3A`–`3C`, independent reviewer) | Playwright E2E + security + clean-room 0 hits |
-| **Phase 4** | Brand art, launch trailer/GIF, ChiRen-grade OSS scaffolding, launch kit | 4 dedicated sessions (`4A`–`4D`) | Visual inspection + Final Ship Criteria green |
+| **Phase 4** | Brand art, launch trailer/GIF, production-grade OSS scaffolding, launch kit | 4 dedicated sessions (`4A`–`4D`) | Visual inspection + Final Ship Criteria green |
 
 ---
 
@@ -52,7 +52,7 @@ First commit on Phase 1 freezes `packages/core/src/types/*` barrel exports so al
 
 - **4A — Brand Art & Visual Asset Studio:** Geometric Gridstone SVG/PNG/ICNS/favicon/maskable icons, `docs/hero-banner.png`, `docs/og-card.png`, 8 cohesive skill SVGs + Ironman/HCIM/Slayer/Clue badges + pipeline glyphs, and `docs/screenshots/` gallery seeded via `mock` runtime.
 - **4B — Promo Video & Preview GIF:** 45–60s 1080p launch trailer (`docs/promo/gridstone-launch.mp4`), 15s looping README preview GIF (`docs/promo/gridstone-preview.gif`), and 2 short social cutdowns using Playwright + `isocast` / `ffmpeg`.
-- **4C — Wiki, Landing Site & Community Scaffolding (ChiRen-grade):** Standout `README.md`, `docs/wiki/` + `wiki-sync.yml`, `docs/site/` + `pages.yml`, MIT `LICENSE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md`, `CITATION.cff`, `.github/CODEOWNERS`, `dependabot.yml`, `release.yml`, `ci.yml` (macOS + Ubuntu + Playwright), `codeql.yml`, `scorecard.yml`, `links.yml`, `ISSUE_TEMPLATE/`, `PULL_REQUEST_TEMPLATE.md`, `templates/`, `skills/gridstone/SKILL.md`.
+- **4C — Wiki, Landing Site & Community Scaffolding (open-source-ready):** Standout `README.md`, `docs/wiki/` + `wiki-sync.yml`, `docs/site/` + `pages.yml`, MIT `LICENSE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md`, `CITATION.cff`, `.github/CODEOWNERS`, `dependabot.yml`, `release.yml`, `ci.yml` (macOS + Ubuntu + Playwright), `codeql.yml`, `scorecard.yml`, `links.yml`, `ISSUE_TEMPLATE/`, `PULL_REQUEST_TEMPLATE.md`, `templates/`, `skills/gridstone/SKILL.md`.
 - **4D — Open-Source Launch Kit (`docs/launch/`):** `show-hn.md`, `reddit-posts.md`, `x-launch-thread.md`, `good-first-issues.md`, and `CHECKLIST.md`.
 
 ---

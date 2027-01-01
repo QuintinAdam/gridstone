@@ -16,7 +16,7 @@
 ---
 
 **Quick Links**
-- [Repository](https://github.com/gridstone-dev/gridstone)
-- [Landing Site](https://gridstone-dev.github.io/gridstone/)
-- [Security Policy](https://github.com/gridstone-dev/gridstone/blob/main/SECURITY.md)
-- [Changelog](https://github.com/gridstone-dev/gridstone/blob/main/CHANGELOG.md)
+- [Repository](https://github.com/QuintinAdam/gridstone)
+- [Landing Site](https://quintinadam.github.io/gridstone/)
+- [Security Policy](https://github.com/QuintinAdam/gridstone/blob/main/SECURITY.md)
+- [Changelog](https://github.com/QuintinAdam/gridstone/blob/main/CHANGELOG.md)

@@ -6,7 +6,7 @@
 
 ## 1. Repository & Clean-Room Readiness
 
-- [ ] Confirm remote GitHub URL matches all links across `README.md`, `docs/`, `CITATION.cff`, and `docs/launch/*` (replace placeholder `https://github.com/gridstone-dev/gridstone` if org/owner differs).
+- [ ] Confirm remote GitHub URL matches all links across `README.md`, `docs/`, `CITATION.cff`, and `docs/launch/*` (replace placeholder `https://github.com/QuintinAdam/gridstone` if org/owner differs).
 - [ ] Run clean-room & secret scan over **working tree and full git history** (0 hits for forbidden names, private client projects, personal emails, tokens, or `.env` files).
 - [ ] Confirm `LICENSE` (MIT), `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md`, `CITATION.cff`, and `.github/CODEOWNERS` are present on `main`.
 - [ ] Verify local quality gates on a clean checkout:
@@ -58,17 +58,14 @@
 
 ---
 
-## 4. Release Tag & macOS `.app` Artifact Verification
+## 4. Release Tag & Desktop Installer Verification
 
 - [ ] Bump/confirm version in `package.json` and update `CHANGELOG.md` release notes for `v0.1.0`.
-- [ ] Build the macOS app bundle via `scripts/bundle-macos-app.sh` and verify launch, icon rendering (`assets/`), `NSStatusItem` menu bar badge, and `UNUserNotificationCenter` notification prompt.
-- [ ] Create zipped release archive (e.g. `Gridstone-v0.1.0-macos-arm64.zip`) and generate checksum:
-  ```bash
-  shasum -a 256 Gridstone-v0.1.0-macos-arm64.zip > SHA256SUMS.txt
-  ```
-- [ ] Note clearly in release notes if the `.app` is ad-hoc signed vs. Apple Developer notarized (so macOS Gatekeeper instructions match reality).
-- [ ] Push annotated tag `v0.1.0` and verify `.github/workflows/release.yml` creates the draft/published GitHub Release with attached archive and `SHA256SUMS.txt`.
-- [ ] Download the published release artifact into a fresh temp directory and verify `shasum -a 256 -c SHA256SUMS.txt`.
+- [ ] Verify `@gridstone/desktop` Electron builds locally or via CI (`pnpm --filter @gridstone/desktop build` and `dist:mac` / `dist:win` / `dist:linux`). *(Legacy/experimental: `scripts/bundle-macos-app.sh` builds the Swift `WKWebView` shell in `desktop/macos/`.)*
+- [ ] Confirm `.github/workflows/release.yml` produces platform installers (macOS Apple Silicon `arm64` `.dmg`/`.zip`, Windows `.exe`, Linux `.AppImage`/`.deb`), `electron-updater` metadata (`latest*.yml`, `*.blockmap`), and `SHA256SUMS.txt`.
+- [ ] Note clearly in release notes if desktop installers are unsigned vs. Apple Developer notarized / Windows signed (so Gatekeeper / SmartScreen instructions match reality).
+- [ ] Push annotated tag `v0.1.0` and verify `.github/workflows/release.yml` creates the draft/published GitHub Release with attached installers, update metadata, and `SHA256SUMS.txt`.
+- [ ] Download a published release artifact into a fresh temp directory and verify `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`.
 
 ---
 
@@ -81,6 +78,6 @@
 - [ ] **T+4 hr / Day 2:** Post tailored **Reddit** threads (`docs/launch/reddit-posts.md`) staggered rather than simultaneously:
   - [ ] `r/LocalLLaMA` (lead with Ironman Mode loopback + DNS-rebinding + `redirect: 'error'` guards)
   - [ ] `r/ClaudeAI` (lead with multi-repo worktrees, Plan Approval, Permission Inbox, Cost Ledger, Drift Checker)
-  - [ ] `r/programming` (lead with `node:sqlite`, Swift `WKWebView`, Trust Hash quarantine, anti-gaming progression)
+  - [ ] `r/programming` (lead with `node:sqlite`, Electron desktop shell `@gridstone/desktop`, Trust Hash quarantine, anti-gaming progression)
 - [ ] **T+24 hr:** Triage incoming issues/PRs, pin the best community questions to Discussions, and log top feedback items for `v0.2.0` planning.
 - [ ] **T+7 days:** Publish a short changelog recap acknowledging first contributors and closing the top paper-cuts surfaced at launch.

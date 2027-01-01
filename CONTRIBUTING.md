@@ -13,14 +13,14 @@ Thank you for helping improve **Gridstone**! Every bug report, runtime adapter f
 
 ### Prerequisites
 - **Node.js** `>= 22.13.0` (built-in `node:sqlite`, zero `node-gyp`)
-- **pnpm** `>= 10.0.0` (CI uses pnpm 11)
+- **pnpm** `>= 11.0.0` (matches CI and `pnpm-workspace.yaml`)
 - **Git** `>= 2.38`
-- *(Optional, macOS desktop shell)* Xcode Command Line Tools (`swiftc`)
+- *(Optional, legacy/experimental macOS Swift shell only)* Xcode Command Line Tools (`swiftc`)
 
 ### Local Commands
 
 ```bash
-git clone https://github.com/gridstone-dev/gridstone.git
+git clone https://github.com/QuintinAdam/gridstone.git
 cd gridstone
 pnpm install
 pnpm build
@@ -52,7 +52,8 @@ pnpm e2e
 @gridstone/web          <- depends on core (Vue 3 + Vite 6 + Tailwind v4 SPA + /m/ PWA)
 @gridstone/server       <- depends on core, runtimes, pipeline, progression (Hono + ws)
 @gridstone/cli          <- depends on core, server, pipeline (`gridstone` binary)
-desktop/macos           <- native Swift WKWebView + NSStatusItem wrapper
+@gridstone/desktop      <- depends on core, server (canonical Electron desktop app: macOS arm64, Win, Linux)
+desktop/macos           <- legacy/experimental native Swift WKWebView + NSStatusItem wrapper
 ```
 
 Please keep package dependencies strictly acyclic and avoid modifying unrelated packages in the same pull request.

@@ -54,16 +54,33 @@ jobs:
       - name: Build web SPA (Vite)
         run: pnpm --filter @gridstone/web build
 
+      - name: Typecheck & build Electron desktop bundle (@gridstone/desktop)
+        run: |
+          pnpm exec tsc -p packages/desktop/tsconfig.json --noEmit
+          pnpm --filter @gridstone/desktop build
+
       - name: Validate templates JSON & YAML
         run: |
-          node -e '
-            const fs = require("node:fs");
-            const path = require("node:path");
-            for (const dir of ["templates/repos", "templates/themes"]) {
-              if (!fs.existsSync(dir)) continue;
-              for (const f of fs.readdirSync(dir).filter(x => x.endsWith(".json"))) {
-                JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import path from "node:path";
+            import { RepoLocalConfigSchema } from "./packages/core/dist/index.js";
+            import { parsePipelineYaml } from "./packages/pipeline/dist/index.js";
+            import { validateCustomTheme } from "./packages/progression/dist/index.js";
+
+            for (const f of fs.existsSync("templates/repos") ? fs.readdirSync("templates/repos").filter(x => x.endsWith(".json")) : []) {
+              const data = JSON.parse(fs.readFileSync(path.join("templates/repos", f), "utf8"));
+              RepoLocalConfigSchema.parse(data);
+            }
+            for (const f of fs.existsSync("templates/themes") ? fs.readdirSync("templates/themes").filter(x => x.endsWith(".json")) : []) {
+              const data = JSON.parse(fs.readFileSync(path.join("templates/themes", f), "utf8"));
+              const res = validateCustomTheme(data);
+              if (!res.valid || !res.lint?.ok) {
+                throw new Error(`Invalid theme template ${f}: ${res.issues.join("; ")}`);
               }
+            }
+            for (const f of fs.existsSync("templates/pipelines") ? fs.readdirSync("templates/pipelines").filter(x => x.endsWith(".yml") || x.endsWith(".yaml")) : []) {
+              parsePipelineYaml(fs.readFileSync(path.join("templates/pipelines", f), "utf8"));
             }
           '
 

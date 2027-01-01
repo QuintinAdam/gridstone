@@ -14,7 +14,7 @@ Gridstone orchestrates local AI coding agents, git worktrees, and subprocess com
 **Please do NOT open a public GitHub issue for suspected security vulnerabilities.**
 
 Instead, report vulnerabilities privately using **GitHub Security Advisories** ("Report a vulnerability" under the repository's **Security** tab):
-- https://github.com/gridstone-dev/gridstone/security/advisories/new
+- https://github.com/QuintinAdam/gridstone/security/advisories/new
 
 Include:
 1. Affected version, OS, and Node.js version.
