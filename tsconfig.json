@@ -1,0 +1,11 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/core" },
+    { "path": "packages/runtimes" },
+    { "path": "packages/pipeline" },
+    { "path": "packages/progression" },
+    { "path": "packages/server" },
+    { "path": "packages/cli" }
+  ]
+}

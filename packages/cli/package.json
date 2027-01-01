@@ -1,0 +1,27 @@
+{
+  "name": "@gridstone/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "gridstone": "./dist/bin.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -b",
+    "test": "vitest run test",
+    "dev": "tsx src/bin.ts dev"
+  },
+  "dependencies": {
+    "@gridstone/core": "workspace:*",
+    "@gridstone/pipeline": "workspace:*",
+    "@gridstone/progression": "workspace:*",
+    "@gridstone/runtimes": "workspace:*",
+    "@gridstone/server": "workspace:*",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.5"
+  }
+}

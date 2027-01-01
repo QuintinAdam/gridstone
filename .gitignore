@@ -27,3 +27,7 @@ Thumbs.db
 coverage/
 playwright-report/
 test-results/
+
+# Parallel agent worktrees
+.worktrees/
+

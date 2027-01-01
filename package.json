@@ -1,0 +1,32 @@
+{
+  "name": "gridstone",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local-first, gamified multi-repo AI agent command center.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "build": "tsc -b && pnpm --filter @gridstone/web build",
+    "build:packages": "tsc -b",
+    "typecheck": "tsc -b --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "e2e": "playwright test",
+    "dev": "pnpm --filter @gridstone/cli dev",
+    "clean": "node -e \"const fs=require('fs');for(const p of ['packages/core','packages/runtimes','packages/pipeline','packages/progression','packages/server','packages/cli','packages/web']){fs.rmSync(p+'/dist',{recursive:true,force:true});fs.rmSync(p+'/tsconfig.tsbuildinfo',{force:true});}\""
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.4",
+    "@playwright/test": "^1.52.0",
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}
