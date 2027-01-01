@@ -1,20 +1,14 @@
-const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-  /\bsk-ant-[A-Za-z0-9_-]{8,}\b/g,
-  /\bsk-[A-Za-z0-9_-]{16,}\b/g,
-  /\bAIza[A-Za-z0-9_-]{20,}\b/g,
-  /\bgh[pousr]_[A-Za-z0-9]{16,}\b/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
-  /\bBasic\s+[A-Za-z0-9._~+/=-]{8,}/gi,
-];
+import {
+  redactObject as coreRedactObject,
+  redactSecrets as coreRedactSecrets,
+  redactPaths,
+} from '@gridstone/core';
 
 const SENSITIVE_KEY_NAME =
-  /(?:^|[_-])(token|secret|password|passwd|api_?key|authorization|cookie|private_?key|credential|auth)(?:$|[_-])/i;
+  /(?:^|[_-])(token|secret|password|passwd|api_?key|authorization|cookie|private_?key|credential)(?:$|[_-])/i;
 
-const KV_SECRET_PATTERN =
-  /(\b(?:token|secret|password|passwd|api_?key|authorization|cookie|private_?key|credential)\b\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}\]]+)/gi;
+const NON_SENSITIVE_KEY_SUFFIX =
+  /(?:^|[_-])(?:method|state|mode|count|limit|usage|budget|source|type|status)$/i;
 
 const EMAIL_PATTERN = /\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g;
 
@@ -52,7 +46,10 @@ function collectSecretEnvValues(env: NodeJS.ProcessEnv | undefined): string[] {
   const secrets: string[] = [];
   for (const [key, value] of Object.entries(env)) {
     if (!value || value.length < 12) continue;
-    if (KNOWN_SECRET_ENV_KEYS.has(key) || SENSITIVE_KEY_NAME.test(key)) {
+    if (
+      KNOWN_SECRET_ENV_KEYS.has(key) ||
+      (SENSITIVE_KEY_NAME.test(key) && !NON_SENSITIVE_KEY_SUFFIX.test(key))
+    ) {
       secrets.push(value);
     }
   }
@@ -65,64 +62,11 @@ export function redactSecrets(
   env: NodeJS.ProcessEnv | undefined = process.env,
 ): string {
   if (!input) return input;
-  let result = input;
-
-  for (const pattern of SECRET_VALUE_PATTERNS) {
-    result = result.replace(pattern, (match) => {
-      if (/^Bearer\s+/i.test(match)) return `Bearer ${REDACTED_MARKER}`;
-      if (/^Basic\s+/i.test(match)) return `Basic ${REDACTED_MARKER}`;
-      return REDACTED_MARKER;
-    });
-  }
-
-  result = result.replace(KV_SECRET_PATTERN, (_match, prefix: string, value: string) => {
-    if (
-      value === REDACTED_MARKER ||
-      value === `"${REDACTED_MARKER}"` ||
-      value === `'${REDACTED_MARKER}'`
-    ) {
-      return `${prefix}${value}`;
-    }
-    if (/^authorization\s*[:=]\s*$/i.test(prefix) && /^(?:Bearer|Basic)$/i.test(value)) {
-      return `${prefix}${value}`;
-    }
-    if (value.startsWith('"') && value.endsWith('"')) {
-      return `${prefix}"${REDACTED_MARKER}"`;
-    }
-    if (value.startsWith("'") && value.endsWith("'")) {
-      return `${prefix}'${REDACTED_MARKER}'`;
-    }
-    return `${prefix}${REDACTED_MARKER}`;
-  });
-
-  for (const secretValue of collectSecretEnvValues(env)) {
-    if (result.includes(secretValue)) {
-      result = result.split(secretValue).join(REDACTED_MARKER);
-    }
-  }
-
-  return result;
+  return coreRedactSecrets(input, collectSecretEnvValues(env));
 }
 
 export function redactObject<T>(value: T, env: NodeJS.ProcessEnv | undefined = process.env): T {
-  if (typeof value === 'string') {
-    return redactSecrets(value, env) as T;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => redactObject(item, env)) as T;
-  }
-  if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      if (SENSITIVE_KEY_NAME.test(key) && (typeof val === 'string' || typeof val === 'number')) {
-        out[key] = REDACTED_MARKER;
-      } else {
-        out[key] = redactObject(val, env);
-      }
-    }
-    return out as T;
-  }
-  return value;
+  return coreRedactObject(value, collectSecretEnvValues(env));
 }
 
 export function maskEmail(email: string): string {
@@ -140,5 +84,5 @@ export function redactDiagnosticText(
 ): string {
   const scrubbed = redactSecrets(text, env);
   if (!redact) return scrubbed;
-  return stripOrgIdentifiers(maskEmail(scrubbed));
+  return redactPaths(stripOrgIdentifiers(maskEmail(scrubbed)));
 }

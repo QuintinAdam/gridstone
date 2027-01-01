@@ -89,6 +89,27 @@ export const GridstoneSettingsSchema = z
   })
   .strict();
 
+const SafeRelativePathSchema = z
+  .string()
+  .min(1)
+  .refine((s) => !s.includes('\0'), 'path must not contain null bytes')
+  .refine(
+    (s) => !s.split(/[\\/]+/).includes('..'),
+    'path must not contain ".." traversal segments',
+  );
+
+const ValidRegexPatternSchema = z
+  .string()
+  .min(1)
+  .refine((pattern) => {
+    try {
+      new RegExp(pattern);
+      return true;
+    } catch {
+      return false;
+    }
+  }, 'pattern must be a valid regular expression');
+
 export const RepoLocalConfigSchema = z
   .object({
     $schema: z.string().optional(),
@@ -96,8 +117,8 @@ export const RepoLocalConfigSchema = z
     displayName: z.string().min(1).optional(),
     defaultPreset: z.string().min(1).optional(),
     defaultBranch: z.string().min(1).optional(),
-    agentDocs: z.array(z.string().min(1)).optional(),
-    skillDirs: z.array(z.string().min(1)).optional(),
+    agentDocs: z.array(SafeRelativePathSchema).optional(),
+    skillDirs: z.array(SafeRelativePathSchema).optional(),
     globs: z
       .object({
         frontend: z.array(z.string().min(1)).optional(),
@@ -127,7 +148,7 @@ export const RepoLocalConfigSchema = z
         piiAudit: z
           .object({
             enabled: z.boolean().optional(),
-            extraPatterns: z.array(z.string().min(1)).optional(),
+            extraPatterns: z.array(ValidRegexPatternSchema).optional(),
           })
           .strict()
           .optional(),

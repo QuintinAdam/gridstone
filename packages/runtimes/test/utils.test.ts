@@ -151,14 +151,29 @@ describe('binary & pricing utilities', () => {
     const result = getAugmentedPath('/usr/bin:/usr/local/bin', '/Users/test');
     const parts = result.split(path.delimiter);
     expect(parts).toContain('/Users/test/.local/bin');
+    expect(parts).toContain('/Users/test/.npm-global/bin');
+    expect(parts).toContain('/Users/test/.bun/bin');
+    expect(parts).toContain('/Users/test/.cargo/bin');
+    expect(parts).toContain('/Users/test/.local/share/mise/shims');
+    expect(parts).toContain('/Users/test/.asdf/shims');
+    expect(parts).toContain('/Users/test/.volta/bin');
     expect(parts).toContain('/opt/homebrew/bin');
     expect(parts.filter((p) => p === '/usr/local/bin')).toHaveLength(1);
   });
 
-  it('parses semver strings cleanly', () => {
+  it('parses semver strings cleanly with boundaries', () => {
     expect(parseSemver('claude 2.1.10 (abc)')).toBe('2.1.10');
     expect(parseSemver('v1.2.3-beta.1')).toBe('1.2.3-beta.1');
+    expect(parseSemver('omp/19.4.4')).toBe('19.4.4');
+    expect(parseSemver('foo1.2.3bar')).toBeUndefined();
     expect(parseSemver('no version here')).toBeUndefined();
+  });
+
+  it('caps NdjsonLineSplitter lines to protect against unbounded memory growth', () => {
+    const splitter = new NdjsonLineSplitter({ maxLineLength: 16 });
+    expect(splitter.push('x'.repeat(32))).toEqual([]);
+    expect(splitter.push('still-oversized\n{"ok":true}\n')).toEqual(['{"ok":true}']);
+    expect(splitter.droppedOversizedLines).toBe(1);
   });
 
   it('tags costSource accurately across reported, estimated, quota, and local_free', () => {
@@ -185,19 +200,44 @@ describe('binary & pricing utilities', () => {
     });
     expect(est.costSource).toBe('estimated');
     expect(est.costUsd).toBeGreaterThan(0);
+
+    // Reconciled core pricing + boundary checks
+    expect(
+      estimateUsage({
+        runtimeId: 'codex',
+        model: 'gpt-4o-mini',
+        inputTokens: 1_000_000,
+        outputTokens: 1_000_000,
+      }).costUsd,
+    ).toBeCloseTo(0.75, 6);
+    expect(
+      estimateUsage({
+        runtimeId: 'codex',
+        model: 'o30-local',
+        inputTokens: 1_000,
+        outputTokens: 1_000,
+      }).costUsd,
+    ).toBeUndefined();
   });
 });
 
 describe('ironman 3-layer enforcement', () => {
-  it('blocks cloud runtimes and cloud model prefixes in Ironman mode', () => {
+  it('blocks cloud runtimes and requires local-provider allowlist for pi/omp in Ironman mode', () => {
     for (const id of ['claude', 'agy', 'codex', 'gemini'] as const) {
       expect(() => assertIronmanAllowed(id, { ironmanMode: true })).toThrow(IronmanViolationError);
     }
     expect(() =>
       assertIronmanAllowed('pi', { ironmanMode: true, model: 'anthropic/claude-sonnet-4' }),
     ).toThrow(IronmanViolationError);
+    expect(() => assertIronmanAllowed('pi', { ironmanMode: true })).toThrow(IronmanViolationError);
+    expect(() =>
+      assertIronmanAllowed('omp', { ironmanMode: true, model: 'unprefixed-model' }),
+    ).toThrow(IronmanViolationError);
     expect(() =>
       assertIronmanAllowed('pi', { ironmanMode: true, model: 'ollama/qwen2.5-coder' }),
+    ).not.toThrow();
+    expect(() =>
+      assertIronmanAllowed('omp', { ironmanMode: true, model: 'lmstudio/qwen2.5-coder' }),
     ).not.toThrow();
     expect(() => assertIronmanAllowed('ollama', { ironmanMode: true })).not.toThrow();
   });
@@ -235,7 +275,7 @@ describe('ironman 3-layer enforcement', () => {
     ).rejects.toThrow(IronmanViolationError);
   });
 
-  it('sanitizes child env in Ironman mode', () => {
+  it('sanitizes child env in Ironman mode including secret env patterns', () => {
     const clean = sanitizeIronmanEnv({
       PATH: '/usr/bin',
       HTTP_PROXY: 'http://proxy:8080',
@@ -244,6 +284,8 @@ describe('ironman 3-layer enforcement', () => {
       ANTHROPIC_API_KEY: 'sk-ant-123',
       OPENAI_API_KEY: 'sk-123',
       GEMINI_API_KEY: 'AIza123',
+      CUSTOM_PROVIDER_TOKEN: 'secret-tok',
+      MY_DB_PASSWORD: 'pw',
     });
     expect(clean.HTTP_PROXY).toBeUndefined();
     expect(clean.HTTPS_PROXY).toBeUndefined();
@@ -251,6 +293,8 @@ describe('ironman 3-layer enforcement', () => {
     expect(clean.ANTHROPIC_API_KEY).toBeUndefined();
     expect(clean.OPENAI_API_KEY).toBeUndefined();
     expect(clean.GEMINI_API_KEY).toBeUndefined();
+    expect(clean.CUSTOM_PROVIDER_TOKEN).toBeUndefined();
+    expect(clean.MY_DB_PASSWORD).toBeUndefined();
     expect(clean.PI_OFFLINE).toBe('1');
     expect(clean.NO_PROXY).toBe('*');
   });

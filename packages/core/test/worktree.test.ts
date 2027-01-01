@@ -72,4 +72,37 @@ describe('WorktreeManager', () => {
       }),
     ).rejects.toThrow();
   });
+
+  it('avoids branch dir collisions, guards remove(), checks branch delete exit code, and handles spaced/quoted paths', async () => {
+    const wtA = await manager.create({
+      repoPath: repoDir,
+      mode: 'git-worktree',
+      branch: 'feat/a-b',
+      worktreeRoot: wtRoot,
+    });
+    const wtB = await manager.create({
+      repoPath: repoDir,
+      mode: 'git-worktree',
+      branch: 'feat-a/b',
+      worktreeRoot: wtRoot,
+    });
+    expect(wtA.path).not.toBe(wtB.path);
+
+    fs.writeFileSync(path.join(wtA.path, 'file with spaces.txt'), 'hi\n');
+    expect(await manager.getChangedFiles(wtA.path)).toContain('file with spaces.txt');
+
+    await expect(manager.remove(repoDir, repoDir, { force: true })).rejects.toThrow();
+    await expect(
+      manager.remove(repoDir, wtA.path, { worktreeRoot: path.join(wtRoot, 'other-root') }),
+    ).rejects.toThrow();
+    await expect(
+      manager.remove(repoDir, wtB.path, { force: true, deleteBranch: 'does-not-exist' }),
+    ).rejects.toThrow(/git branch delete failed/);
+
+    await manager.remove(repoDir, wtA.path, {
+      force: true,
+      worktreeRoot: wtRoot,
+      deleteBranch: 'feat/a-b',
+    });
+  });
 });

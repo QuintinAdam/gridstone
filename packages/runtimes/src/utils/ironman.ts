@@ -1,6 +1,10 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
-import type { RuntimeId, TurnRequest } from '@gridstone/core';
+import {
+  type RuntimeId,
+  type TurnRequest,
+  isLoopbackIp as coreIsLoopbackIp,
+} from '@gridstone/core';
 
 export class IronmanViolationError extends Error {
   public readonly code = 'IRONMAN_VIOLATION' as const;
@@ -52,7 +56,16 @@ export const IRONMAN_STRIPPED_ENV_KEYS: readonly string[] = [
   'GH_TOKEN',
 ];
 
-const CLOUD_MODEL_PREFIXES = ['anthropic/', 'openai/', 'google/', 'bedrock/', 'vertex/'];
+const LOCAL_MODEL_PREFIXES = [
+  'ollama/',
+  'local/',
+  'lmstudio/',
+  'vllm/',
+  'llamacpp/',
+  'local-openai/',
+];
+
+const SECRET_ENV_PATTERN = /(API_KEY|TOKEN|SECRET|CREDENTIAL|ACCESS_KEY|PASSWORD|PRIVATE_KEY)$/i;
 
 export function assertIronmanAllowed(runtimeId: RuntimeId, req?: Partial<TurnRequest>): void {
   if (req && !req.ironmanMode) {
@@ -65,29 +78,24 @@ export function assertIronmanAllowed(runtimeId: RuntimeId, req?: Partial<TurnReq
     );
   }
 
-  if ((runtimeId === 'pi' || runtimeId === 'omp') && req?.model) {
-    const lower = req.model.toLowerCase();
-    if (CLOUD_MODEL_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
+  if (runtimeId === 'pi' || runtimeId === 'omp') {
+    const model = req?.model?.trim();
+    if (!model) {
       throw new IronmanViolationError(
-        `Model "${req.model}" on runtime "${runtimeId}" targets a cloud provider and is blocked in Ironman Mode.`,
+        `Runtime "${runtimeId}" requires an explicit local-provider model prefix (${LOCAL_MODEL_PREFIXES.join(', ')}) in Ironman Mode.`,
+      );
+    }
+    const lower = model.toLowerCase();
+    if (!LOCAL_MODEL_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
+      throw new IronmanViolationError(
+        `Model "${model}" on runtime "${runtimeId}" is not in the local-provider allowlist (${LOCAL_MODEL_PREFIXES.join(', ')}) and is blocked in Ironman Mode.`,
       );
     }
   }
 }
 
 export function isLoopbackIp(address: string): boolean {
-  const normalized = address.trim().toLowerCase();
-  if (normalized === '::1' || normalized === '0:0:0:0:0:0:0:1') {
-    return true;
-  }
-
-  const ipv4Candidate = normalized.startsWith('::ffff:') ? normalized.slice(7) : normalized;
-  if (net.isIPv4(ipv4Candidate)) {
-    const firstOctet = Number.parseInt(ipv4Candidate.split('.')[0] ?? '', 10);
-    return firstOctet === 127;
-  }
-
-  return false;
+  return coreIsLoopbackIp(address);
 }
 
 export interface LookupAddressResult {
@@ -116,6 +124,13 @@ export async function assertLoopbackUrl(
     throw new IronmanViolationError(
       `Unsupported protocol "${parsed.protocol}" for local runtime endpoint; only http: or https: are allowed.`,
     );
+  }
+
+  if (/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(urlStr)) {
+    throw new IronmanViolationError('Credentials are not allowed in loopback endpoint URLs.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new IronmanViolationError('Credentials are not allowed in loopback endpoint URLs.');
   }
 
   const rawHost = parsed.hostname;
@@ -165,6 +180,11 @@ export function sanitizeIronmanEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const sanitized: NodeJS.ProcessEnv = { ...env };
   for (const key of IRONMAN_STRIPPED_ENV_KEYS) {
     delete sanitized[key];
+  }
+  for (const key of Object.keys(sanitized)) {
+    if (SECRET_ENV_PATTERN.test(key)) {
+      delete sanitized[key];
+    }
   }
   sanitized.PI_OFFLINE = '1';
   sanitized.NO_PROXY = '*';

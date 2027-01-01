@@ -21,10 +21,12 @@ import {
   AsyncEventQueue,
   type CancellationTimings,
   cancelProcessGroup,
+  execCommand,
   nowIso,
   previewText,
   safeSpawn,
 } from '../utils/spawn.js';
+import { assertSafeFlagValue } from './pi-base.js';
 
 export interface GeminiAdapterOptions {
   readonly binaryPath?: string;
@@ -42,8 +44,8 @@ const GEMINI_CAPABILITIES: RuntimeCapabilities = {
   supportsThinkingStream: true,
   supportsSessionResume: true,
   supportsNativeFork: false,
-  supportsInteractivePermissions: true,
-  permissionTransport: 'acp_jsonrpc',
+  supportsInteractivePermissions: false,
+  permissionTransport: 'flags_only',
   supportsMidTurnSteering: false,
   supportsNativeCostUsd: false,
   supportsNativeWorktree: false,
@@ -67,7 +69,7 @@ function mapGeminiApprovalMode(mode: ApprovalMode): string {
 export function buildGeminiArgs(req: TurnRequest): string[] {
   const args: string[] = [
     '-p',
-    req.prompt,
+    '',
     '--output-format',
     'stream-json',
     '--approval-mode',
@@ -75,11 +77,11 @@ export function buildGeminiArgs(req: TurnRequest): string[] {
   ];
 
   if (req.model) {
-    args.push('--model', req.model);
+    args.push('--model', assertSafeFlagValue('--model', req.model));
   }
 
   if (req.resume && req.sessionId) {
-    args.push('--resume', req.sessionId);
+    args.push('--resume', assertSafeFlagValue('--resume', req.sessionId));
   }
 
   return args;
@@ -126,10 +128,7 @@ export class GeminiAdapter implements RuntimeAdapter {
 
   async checkAuth(options?: { timeoutMs?: number; redact?: boolean }): Promise<AuthStatus> {
     const checkedAt = nowIso();
-    const timeoutMs = Math.min(
-      options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
-      DEFAULT_PROBE_TIMEOUT_MS,
-    );
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
     const redact = options?.redact ?? true;
     const binaryPath = this.resolve();
 
@@ -147,13 +146,12 @@ export class GeminiAdapter implements RuntimeAdapter {
     const versionRes = await probeBinaryVersion(binaryPath, { timeoutMs, env: this.env });
     const warnings = versionRes.warnings.map((w) => redactDiagnosticText(w, redact, this.env));
 
-    // Only inspect env var presence and credential file existence — NEVER read token content.
+    // Only validate env var presence and credential file structure/expiry — NEVER expose token content.
     const hasGeminiApiKey = Boolean(
       this.env.GEMINI_API_KEY?.trim() || this.env.GOOGLE_API_KEY?.trim(),
     );
     const hasVertex = Boolean(this.env.GOOGLE_GENAI_USE_VERTEXAI?.trim());
     const oauthFile = path.join(this.homeDir, '.gemini', 'oauth_creds.json');
-    const hasOauthFile = fs.existsSync(oauthFile);
 
     if (hasVertex) {
       return {
@@ -181,17 +179,85 @@ export class GeminiAdapter implements RuntimeAdapter {
       };
     }
 
-    if (hasOauthFile) {
-      return {
-        runtimeId: this.id,
-        state: 'authenticated',
-        binaryPath,
-        version: versionRes.version,
-        authMethod: 'oauth',
-        loginCommand: ['gemini'],
-        warnings,
-        checkedAt,
-      };
+    if (fs.existsSync(oauthFile)) {
+      try {
+        const raw = fs.readFileSync(oauthFile, 'utf8');
+        const parsed: unknown = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return {
+            runtimeId: this.id,
+            state: 'misconfigured',
+            binaryPath,
+            version: versionRes.version,
+            loginCommand: ['gemini'],
+            warnings,
+            error: 'Gemini OAuth credentials file is not a valid JSON object.',
+            checkedAt,
+          };
+        }
+        const obj = parsed as Record<string, unknown>;
+        if (Object.keys(obj).length === 0) {
+          return {
+            runtimeId: this.id,
+            state: 'unauthenticated',
+            binaryPath,
+            version: versionRes.version,
+            loginCommand: ['gemini'],
+            warnings,
+            error: 'Gemini OAuth credentials file is empty.',
+            checkedAt,
+          };
+        }
+        if (typeof obj.expiry_date === 'number' && Number.isFinite(obj.expiry_date)) {
+          const expiresAtIso = new Date(obj.expiry_date).toISOString();
+          if (obj.expiry_date <= Date.now()) {
+            return {
+              runtimeId: this.id,
+              state: 'expired',
+              binaryPath,
+              version: versionRes.version,
+              authMethod: 'oauth',
+              expiresAt: expiresAtIso,
+              loginCommand: ['gemini'],
+              warnings: [...warnings, `Gemini OAuth credentials expired at ${expiresAtIso}.`],
+              error: 'Gemini OAuth credentials have expired.',
+              checkedAt,
+            };
+          }
+          return {
+            runtimeId: this.id,
+            state: 'authenticated',
+            binaryPath,
+            version: versionRes.version,
+            authMethod: 'oauth',
+            expiresAt: expiresAtIso,
+            loginCommand: ['gemini'],
+            warnings,
+            checkedAt,
+          };
+        }
+        return {
+          runtimeId: this.id,
+          state: 'authenticated',
+          binaryPath,
+          version: versionRes.version,
+          authMethod: 'oauth',
+          loginCommand: ['gemini'],
+          warnings,
+          checkedAt,
+        };
+      } catch {
+        return {
+          runtimeId: this.id,
+          state: 'misconfigured',
+          binaryPath,
+          version: versionRes.version,
+          loginCommand: ['gemini'],
+          warnings,
+          error: 'Gemini OAuth credentials file could not be parsed as JSON.',
+          checkedAt,
+        };
+      }
     }
 
     return {
@@ -206,18 +272,68 @@ export class GeminiAdapter implements RuntimeAdapter {
     };
   }
 
-  async listModels(_options?: { timeoutMs?: number }): Promise<readonly string[]> {
-    return DEFAULT_GEMINI_MODELS;
+  async listModels(options?: { timeoutMs?: number }): Promise<readonly string[]> {
+    const binaryPath = this.resolve();
+    if (!binaryPath) return [];
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+    const res = await execCommand(binaryPath, ['--list-models'], { timeoutMs, env: this.env });
+    if (res.exitCode !== 0 || res.timedOut) {
+      return DEFAULT_GEMINI_MODELS;
+    }
+    const parsed = parseJsonLine<unknown>(res.stdout);
+    if (parsed.ok) {
+      const list = Array.isArray(parsed.value)
+        ? parsed.value
+        : Array.isArray(asRecord(parsed.value).models)
+          ? (asRecord(parsed.value).models as unknown[])
+          : [];
+      const ids = list
+        .map((item) => (typeof item === 'string' ? item : String(asRecord(item).id ?? '')))
+        .filter(Boolean);
+      if (ids.length > 0) return ids;
+    }
+    const models = res.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(
+        (line) =>
+          line.length > 0 &&
+          !line.startsWith('#') &&
+          !/^available models/i.test(line) &&
+          !/^warning/i.test(line),
+      )
+      .map((line) => line.split(/\s+/)[0] ?? '')
+      .filter(Boolean);
+    return models.length > 0 ? models : DEFAULT_GEMINI_MODELS;
   }
 
   async healthPing(options?: {
     mode?: 'control_plane' | 'minimal_inference';
     timeoutMs?: number;
+    redact?: boolean;
+    authStatus?: AuthStatus;
   }): Promise<HealthPingResult> {
     const mode = options?.mode ?? 'control_plane';
     const startedAt = Date.now();
     const checkedAt = nowIso();
-    const auth = await this.checkAuth({ timeoutMs: options?.timeoutMs });
+    const auth =
+      options?.authStatus ??
+      (await this.checkAuth({ timeoutMs: options?.timeoutMs, redact: options?.redact }));
+
+    if (mode === 'minimal_inference') {
+      return {
+        runtimeId: this.id,
+        mode,
+        ok: false,
+        latencyMs: Date.now() - startedAt,
+        version: auth.version,
+        warnings: auth.warnings,
+        errorCode: 'UNSUPPORTED',
+        errorMessage: 'minimal_inference ping is not implemented for gemini.',
+        checkedAt,
+      };
+    }
+
     const availableModels = await this.listModels({ timeoutMs: options?.timeoutMs });
 
     const errorCode =
@@ -311,7 +427,10 @@ export class GeminiAdapter implements RuntimeAdapter {
       envOverrides: req.envOverrides,
       ironmanMode: req.ironmanMode,
     });
-    child.stdin.end();
+    if (!child.stdin.destroyed && child.stdin.writable) {
+      child.stdin.write(req.prompt);
+      child.stdin.end();
+    }
 
     const stdoutSplitter = new NdjsonLineSplitter();
     const stderrCollector = new StderrCollector({

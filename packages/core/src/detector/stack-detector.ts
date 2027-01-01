@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { expandTilde } from '../security/paths.js';
 import type { DiscoveredSkill, StackProfile } from '../types/domain.js';
 
 const MAX_READ_BYTES = 64 * 1024;
+const MAX_PACKAGE_JSON_BYTES = 512 * 1024;
 const MAX_MAKEFILE_TARGETS = 50;
 const MAX_BIN_HELPERS = 50;
 const MAX_SKILLS = 100;
@@ -53,6 +55,47 @@ function readDirNames(dirPath: string): string[] {
   }
 }
 
+function resolveCommonGitDir(gitDir: string): string {
+  const commonDirContent = readBounded(path.join(gitDir, 'commondir'), 1024)?.trim();
+  if (commonDirContent) {
+    return path.resolve(gitDir, commonDirContent);
+  }
+  return gitDir;
+}
+
+function stripHashComments(content: string): string {
+  return content
+    .split(/\r?\n/)
+    .map((line) => {
+      let quote: '"' | "'" | null = null;
+      let escaped = false;
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i];
+        if (escaped) {
+          escaped = false;
+          continue;
+        }
+        if (ch === '\\' && quote === '"') {
+          escaped = true;
+          continue;
+        }
+        if (quote) {
+          if (ch === quote) {
+            quote = null;
+          }
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '#') {
+          return line.slice(0, i);
+        }
+      }
+      return line;
+    })
+    .join('\n');
+}
+
 function detectDefaultBranch(repoPath: string): string {
   const gitEntry = path.join(repoPath, '.git');
   const st = statSafe(gitEntry);
@@ -70,11 +113,14 @@ function detectDefaultBranch(repoPath: string): string {
     }
   }
 
-  const originHead = readBounded(path.join(gitDir, 'refs', 'remotes', 'origin', 'HEAD'), 1024);
-  if (originHead) {
-    const m = originHead.match(/ref:\s*refs\/remotes\/origin\/(\S+)/);
-    if (m?.[1]) {
-      return m[1];
+  const commonDir = resolveCommonGitDir(gitDir);
+  for (const baseDir of commonDir === gitDir ? [gitDir] : [gitDir, commonDir]) {
+    const originHead = readBounded(path.join(baseDir, 'refs', 'remotes', 'origin', 'HEAD'), 1024);
+    if (originHead) {
+      const m = originHead.match(/ref:\s*refs\/remotes\/origin\/(\S+)/);
+      if (m?.[1]) {
+        return m[1];
+      }
     }
   }
 
@@ -86,11 +132,27 @@ function detectDefaultBranch(repoPath: string): string {
     }
   }
 
-  if (fileExists(path.join(gitDir, 'refs', 'heads', 'main'))) {
+  if (fileExists(path.join(commonDir, 'refs', 'heads', 'main'))) {
     return 'main';
   }
-  if (fileExists(path.join(gitDir, 'refs', 'heads', 'master'))) {
+  if (fileExists(path.join(commonDir, 'refs', 'heads', 'master'))) {
     return 'master';
+  }
+
+  const packedRefs = readBounded(path.join(commonDir, 'packed-refs'), 128 * 1024);
+  if (packedRefs) {
+    if (/^[0-9a-f]+\s+refs\/remotes\/origin\/main$/m.test(packedRefs)) {
+      return 'main';
+    }
+    if (/^[0-9a-f]+\s+refs\/remotes\/origin\/master$/m.test(packedRefs)) {
+      return 'master';
+    }
+    if (/^[0-9a-f]+\s+refs\/heads\/main$/m.test(packedRefs)) {
+      return 'main';
+    }
+    if (/^[0-9a-f]+\s+refs\/heads\/master$/m.test(packedRefs)) {
+      return 'master';
+    }
   }
 
   return 'main';
@@ -252,6 +314,19 @@ function detectBinHelpers(repoPath: string): string[] {
   return helpers;
 }
 
+function setProposedCommand(
+  proposed: Record<string, string[]>,
+  key: string,
+  stack: string,
+  argv: string[],
+): void {
+  if (!proposed[key]) {
+    proposed[key] = argv;
+  } else {
+    proposed[`${key}:${stack}`] = argv;
+  }
+}
+
 function addScriptCommand(
   proposed: Record<string, string[]>,
   key: string,
@@ -276,10 +351,11 @@ function addScriptCommand(
 
 /**
  * Fast, read-only repository stack auto-detector.
- * Uses only `stat`, `readdir`, and bounded file reads (<= 64 KB).
+ * Uses only `stat`, `readdir`, and bounded file reads (<= 64 KB, 512 KB for `package.json`).
  * Executes zero subprocesses.
  */
-export function detectRepoStack(repoPath: string): StackProfile {
+export function detectRepoStack(rawRepoPath: string): StackProfile {
+  const repoPath = expandTilde(rawRepoPath);
   const languages = new Set<string>();
   const frameworks = new Set<string>();
   const proposedCommands: Record<string, string[]> = {};
@@ -288,17 +364,26 @@ export function detectRepoStack(repoPath: string): StackProfile {
   const designDocs: string[] = [];
   const toolchains: Record<string, string> = {};
   const safetyRules: string[] = [];
+  const monorepo = new Set<string>();
   let packageManager: string | undefined;
   let hasMakefile = false;
   let makefileTargets: string[] = [];
+  let hasJustfile = false;
+  let justfileTargets: string[] = [];
 
   const rootEntries = readDirNames(repoPath);
   const rootSet = new Set(rootEntries);
 
+  if (rootSet.has('pnpm-workspace.yaml')) monorepo.add('pnpm-workspace');
+  if (rootSet.has('turbo.json')) monorepo.add('turborepo');
+  if (rootSet.has('nx.json')) monorepo.add('nx');
+  if (rootSet.has('lerna.json')) monorepo.add('lerna');
+  if (rootSet.has('go.work')) monorepo.add('go-workspace');
+
   // ---------------------------------------------------------------------------
   // JS / TS
   // ---------------------------------------------------------------------------
-  const pkgJsonContent = readBounded(path.join(repoPath, 'package.json'));
+  const pkgJsonContent = readBounded(path.join(repoPath, 'package.json'), MAX_PACKAGE_JSON_BYTES);
   if (pkgJsonContent !== null) {
     languages.add('javascript');
     if (rootSet.has('tsconfig.json')) {
@@ -319,6 +404,9 @@ export function detectRepoStack(repoPath: string): StackProfile {
 
     try {
       const pkg = JSON.parse(pkgJsonContent) as Record<string, unknown>;
+      if (pkg.workspaces) {
+        monorepo.add('npm-workspaces');
+      }
       if (typeof pkg.packageManager === 'string') {
         const pmPrefix = pkg.packageManager.split('@')[0];
         if (
@@ -399,27 +487,38 @@ export function detectRepoStack(repoPath: string): StackProfile {
   // ---------------------------------------------------------------------------
   const gemfileContent = readBounded(path.join(repoPath, 'Gemfile'));
   if (gemfileContent !== null) {
+    const cleanGemfile = stripHashComments(gemfileContent);
     languages.add('ruby');
     const hasBinRails = fileExists(path.join(repoPath, 'bin', 'rails'));
     const hasBinRspec = fileExists(path.join(repoPath, 'bin', 'rspec'));
     const hasBinRubocop = fileExists(path.join(repoPath, 'bin', 'rubocop'));
 
-    if (/['"]rails['"]/.test(gemfileContent) || hasBinRails) {
+    if (/['"]rails['"]/.test(cleanGemfile) || hasBinRails) {
       frameworks.add('rails');
       uiGlobs.add('app/views/**/*');
       uiGlobs.add('app/assets/**/*');
     }
-    if (/['"]rspec(?:-rails)?['"]/.test(gemfileContent) || hasBinRspec) {
+    if (/['"]rspec(?:-rails)?['"]/.test(cleanGemfile) || hasBinRspec) {
       frameworks.add('rspec');
-      proposedCommands.test ??= hasBinRspec ? ['bin/rspec'] : ['bundle', 'exec', 'rspec'];
+      setProposedCommand(
+        proposedCommands,
+        'test',
+        'ruby',
+        hasBinRspec ? ['bin/rspec'] : ['bundle', 'exec', 'rspec'],
+      );
     } else if (hasBinRails) {
-      proposedCommands.test ??= ['bin/rails', 'test'];
+      setProposedCommand(proposedCommands, 'test', 'ruby', ['bin/rails', 'test']);
     }
-    if (/['"]rubocop['"]/.test(gemfileContent) || hasBinRubocop) {
+    if (/['"]rubocop['"]/.test(cleanGemfile) || hasBinRubocop) {
       frameworks.add('rubocop');
-      proposedCommands.lint ??= hasBinRubocop ? ['bin/rubocop'] : ['bundle', 'exec', 'rubocop'];
+      setProposedCommand(
+        proposedCommands,
+        'lint',
+        'ruby',
+        hasBinRubocop ? ['bin/rubocop'] : ['bundle', 'exec', 'rubocop'],
+      );
     }
-    if (/['"]sidekiq['"]/.test(gemfileContent)) {
+    if (/['"]sidekiq['"]/.test(cleanGemfile)) {
       frameworks.add('sidekiq');
     }
   }
@@ -427,12 +526,17 @@ export function detectRepoStack(repoPath: string): StackProfile {
   // ---------------------------------------------------------------------------
   // Rust
   // ---------------------------------------------------------------------------
-  if (fileExists(path.join(repoPath, 'Cargo.toml'))) {
+  const cargoTomlContent = readBounded(path.join(repoPath, 'Cargo.toml'));
+  if (cargoTomlContent !== null) {
+    const cleanCargo = stripHashComments(cargoTomlContent);
+    if (/^\s*\[workspace\]/m.test(cleanCargo)) {
+      monorepo.add('cargo-workspace');
+    }
     languages.add('rust');
-    proposedCommands.test ??= ['cargo', 'test'];
-    proposedCommands.build ??= ['cargo', 'build'];
-    proposedCommands.lint ??= ['cargo', 'clippy'];
-    proposedCommands.format ??= ['cargo', 'fmt', '--check'];
+    setProposedCommand(proposedCommands, 'test', 'rust', ['cargo', 'test']);
+    setProposedCommand(proposedCommands, 'build', 'rust', ['cargo', 'build']);
+    setProposedCommand(proposedCommands, 'lint', 'rust', ['cargo', 'clippy']);
+    setProposedCommand(proposedCommands, 'format', 'rust', ['cargo', 'fmt', '--check']);
   }
 
   // ---------------------------------------------------------------------------
@@ -454,7 +558,7 @@ export function detectRepoStack(repoPath: string): StackProfile {
       }
     }
 
-    const lowerPy = (pyprojectContent ?? '').toLowerCase();
+    const lowerPy = stripHashComments(pyprojectContent ?? '').toLowerCase();
     if (lowerPy.includes('fastapi')) {
       frameworks.add('fastapi');
     }
@@ -466,15 +570,21 @@ export function detectRepoStack(repoPath: string): StackProfile {
     }
     if (lowerPy.includes('pytest') || hasPytestIni) {
       frameworks.add('pytest');
-      proposedCommands.test ??= [...runner, 'pytest'];
+      setProposedCommand(proposedCommands, 'test', 'python', [...runner, 'pytest']);
     }
     if (lowerPy.includes('ruff') || hasRuffToml) {
       frameworks.add('ruff');
-      proposedCommands.lint ??= [...runner, 'ruff', 'check', '.'];
-      proposedCommands.format ??= [...runner, 'ruff', 'format', '--check', '.'];
+      setProposedCommand(proposedCommands, 'lint', 'python', [...runner, 'ruff', 'check', '.']);
+      setProposedCommand(proposedCommands, 'format', 'python', [
+        ...runner,
+        'ruff',
+        'format',
+        '--check',
+        '.',
+      ]);
     }
     if (lowerPy.includes('mypy')) {
-      proposedCommands.typecheck ??= [...runner, 'mypy', '.'];
+      setProposedCommand(proposedCommands, 'typecheck', 'python', [...runner, 'mypy', '.']);
     }
   }
 
@@ -483,13 +593,13 @@ export function detectRepoStack(repoPath: string): StackProfile {
   // ---------------------------------------------------------------------------
   if (rootSet.has('go.mod') || rootSet.has('go.work')) {
     languages.add('go');
-    proposedCommands.test ??= ['go', 'test', './...'];
-    proposedCommands.build ??= ['go', 'build', './...'];
+    setProposedCommand(proposedCommands, 'test', 'go', ['go', 'test', './...']);
+    setProposedCommand(proposedCommands, 'build', 'go', ['go', 'build', './...']);
     if (rootSet.has('.golangci.yml') || rootSet.has('.golangci.yaml')) {
       frameworks.add('golangci-lint');
-      proposedCommands.lint ??= ['golangci-lint', 'run'];
+      setProposedCommand(proposedCommands, 'lint', 'go', ['golangci-lint', 'run']);
     } else {
-      proposedCommands.lint ??= ['go', 'vet', './...'];
+      setProposedCommand(proposedCommands, 'lint', 'go', ['go', 'vet', './...']);
     }
   }
 
@@ -503,8 +613,8 @@ export function detectRepoStack(repoPath: string): StackProfile {
   if (hasTfFiles) {
     languages.add('terraform');
     frameworks.add(rootSet.has('terragrunt.hcl') ? 'terragrunt' : 'terraform');
-    proposedCommands.validate ??= ['terraform', 'validate'];
-    proposedCommands.format ??= ['terraform', 'fmt', '-check'];
+    setProposedCommand(proposedCommands, 'validate', 'terraform', ['terraform', 'validate']);
+    setProposedCommand(proposedCommands, 'format', 'terraform', ['terraform', 'fmt', '-check']);
     safetyRules.push('Terraform auto-detection proposes read-only validate and fmt -check only.');
   }
 
@@ -548,12 +658,12 @@ export function detectRepoStack(repoPath: string): StackProfile {
   if (makefileContent !== null) {
     hasMakefile = true;
     makefileTargets = parseMakefileTargets(makefileContent);
-  } else {
-    const justfileContent =
-      readBounded(path.join(repoPath, 'Justfile')) ?? readBounded(path.join(repoPath, 'justfile'));
-    if (justfileContent !== null) {
-      makefileTargets = parseJustfileTargets(justfileContent);
-    }
+  }
+  const justfileContent =
+    readBounded(path.join(repoPath, 'Justfile')) ?? readBounded(path.join(repoPath, 'justfile'));
+  if (justfileContent !== null) {
+    hasJustfile = true;
+    justfileTargets = parseJustfileTargets(justfileContent);
   }
 
   // ---------------------------------------------------------------------------
@@ -602,6 +712,8 @@ export function detectRepoStack(repoPath: string): StackProfile {
     toolchains,
     hasMakefile,
     makefileTargets,
+    ...(hasJustfile ? { hasJustfile, justfileTargets } : {}),
+    ...(monorepo.size > 0 ? { monorepo: [...monorepo].sort() } : {}),
     binHelpers,
     safetyRules,
     detectedAt: Date.now(),

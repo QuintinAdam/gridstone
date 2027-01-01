@@ -6,7 +6,19 @@ if (args.includes('--version')) {
   process.exit(0);
 }
 
+if (args.includes('--list-models')) {
+  process.stdout.write('provider model\nanthropic claude-sonnet-4-6\nollama qwen2.5-coder\n');
+  process.exit(0);
+}
+
 if (args[0] === 'auth' && args[1] === 'check') {
+  const pIdx = args.indexOf('--provider');
+  const provider = pIdx >= 0 ? args[pIdx + 1] : '';
+  const onlyProvider = process.env.MOCK_PI_AUTH_PROVIDER;
+  if (onlyProvider && provider !== onlyProvider) {
+    process.stdout.write(`${JSON.stringify({ ok: false, status: 'not_ready' })}\n`);
+    process.exit(1);
+  }
   process.stdout.write(
     `${JSON.stringify({
       ok: true,

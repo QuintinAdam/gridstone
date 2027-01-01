@@ -1,13 +1,24 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { expandTilde } from '@gridstone/core';
 import { redactSecrets } from './redact.js';
 import { execCommand } from './spawn.js';
 
 export const DEFAULT_PROBE_TIMEOUT_MS = 3000;
 
 export function getAugmentedPathDirs(homeDir = os.homedir()): readonly string[] {
-  return [path.join(homeDir, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'];
+  return [
+    path.join(homeDir, '.local', 'bin'),
+    path.join(homeDir, '.npm-global', 'bin'),
+    path.join(homeDir, '.bun', 'bin'),
+    path.join(homeDir, '.cargo', 'bin'),
+    path.join(homeDir, '.local', 'share', 'mise', 'shims'),
+    path.join(homeDir, '.asdf', 'shims'),
+    path.join(homeDir, '.volta', 'bin'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+  ];
 }
 
 export function getAugmentedPath(
@@ -43,17 +54,19 @@ export function resolveBinary(
   options?: { customPath?: string; envPath?: string; homeDir?: string },
 ): string | undefined {
   if (options?.customPath) {
-    return isExecutableFile(options.customPath) ? options.customPath : undefined;
+    const expandedCustom = expandTilde(options.customPath);
+    return isExecutableFile(expandedCustom) ? expandedCustom : undefined;
   }
 
-  if (path.isAbsolute(name)) {
-    return isExecutableFile(name) ? name : undefined;
+  const expandedName = expandTilde(name);
+  if (path.isAbsolute(expandedName)) {
+    return isExecutableFile(expandedName) ? expandedName : undefined;
   }
 
   const augmented = getAugmentedPath(options?.envPath, options?.homeDir);
   for (const dir of augmented.split(path.delimiter)) {
     if (!dir) continue;
-    const candidate = path.join(dir, name);
+    const candidate = path.join(dir, expandedName);
     if (isExecutableFile(candidate)) {
       return candidate;
     }
@@ -62,7 +75,7 @@ export function resolveBinary(
   return undefined;
 }
 
-const SEMVER_PATTERN = /v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)/;
+const SEMVER_PATTERN = /(?:^|[\s/])v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)(?:\s|$|[),;])/;
 
 export function parseSemver(text: string): string | undefined {
   const match = SEMVER_PATTERN.exec(text);
@@ -85,10 +98,10 @@ export async function probeBinaryVersion(
     env?: NodeJS.ProcessEnv;
   },
 ): Promise<BinaryVersionResult> {
-  const timeoutMs = Math.min(
-    options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
-    DEFAULT_PROBE_TIMEOUT_MS,
-  );
+  const timeoutMs =
+    options?.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_PROBE_TIMEOUT_MS;
   const args = options?.args ?? ['--version'];
 
   const res = await execCommand(binaryPath, args, {

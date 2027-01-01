@@ -1,14 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type {
-  AuthStatus,
-  HealthPingResult,
-  NormalizedAgentEvent,
-  PermissionDecision,
-  RuntimeAdapter,
-  RuntimeCapabilities,
-  TurnHandle,
-  TurnRequest,
+import {
+  type AuthStatus,
+  type HealthPingResult,
+  type NormalizedAgentEvent,
+  type PermissionDecision,
+  type RuntimeAdapter,
+  type RuntimeCapabilities,
+  SecurityError,
+  type TurnHandle,
+  type TurnRequest,
+  assertSafePath,
 } from '@gridstone/core';
 import { DEFAULT_PROBE_TIMEOUT_MS } from '../utils/binary.js';
 import { type HostLookupFn, IronmanViolationError, assertLoopbackUrl } from '../utils/ironman.js';
@@ -115,70 +117,60 @@ const OLLAMA_TOOLS = [
   },
 ] as const;
 
-const FORBIDDEN_GIT_SUBPATHS = new Set(['hooks', 'config', 'config.lock']);
+const MAX_READ_FILE_BYTES = 1024 * 1024;
 
-function isForbiddenGitSubpath(relativePath: string): boolean {
-  if (!relativePath) {
-    return false;
+const IRONMAN_BLOCKED_COMMANDS = new Set([
+  'curl',
+  'wget',
+  'fetch',
+  'nc',
+  'ncat',
+  'netcat',
+  'socat',
+  'ssh',
+  'scp',
+  'sftp',
+  'rsync',
+  'ftp',
+  'telnet',
+  'ping',
+  'dig',
+  'nslookup',
+  'host',
+  'whois',
+  'sh',
+  'bash',
+  'zsh',
+  'fish',
+  'dash',
+  'ksh',
+  'sudo',
+  'su',
+  'mkfs',
+  'dd',
+]);
+
+function resolveContainedPath(worktreePath: string, relativeOrAbs: string): string {
+  try {
+    return assertSafePath(worktreePath, relativeOrAbs);
+  } catch (err) {
+    if (
+      err instanceof SecurityError &&
+      err.code === 'PATH_TRAVERSAL' &&
+      err.message.includes('escapes allowed root directory')
+    ) {
+      throw new Error(`Path "${relativeOrAbs}" escapes the assigned worktree.`, { cause: err });
+    }
+    throw err;
   }
-  const parts = relativePath.split(path.sep).map((p) => p.toLowerCase());
-  if (parts[0] !== '.git') {
-    return false;
-  }
-  const second = parts[1];
-  if (!second) {
-    return false;
-  }
-  if (FORBIDDEN_GIT_SUBPATHS.has(second)) {
-    return true;
-  }
-  return second === 'info' && parts[2] === 'attributes';
 }
 
-function resolveContainedPath(
-  worktreePath: string,
-  relativeOrAbs: string,
-  allowMissing = false,
-): string {
-  if (worktreePath.includes('\0') || relativeOrAbs.includes('\0')) {
-    throw new Error('Path contains null byte.');
+function formatOllamaFetchError(url: string, err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  if (/fetch failed|ECONNREFUSED|ENOTFOUND|ECONNRESET/i.test(message)) {
+    return `Cannot reach Ollama server at ${url}: ${message}`;
   }
-  if (relativeOrAbs.length === 0) {
-    throw new Error('Path must not be empty.');
-  }
-  const realRoot = fs.realpathSync(worktreePath);
-  const normalizedRoot = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
-  const candidate = path.resolve(realRoot, relativeOrAbs);
-
-  // Check lexical containment before touching the filesystem so escaping paths never leak ENOENT.
-  if (candidate !== realRoot && !candidate.startsWith(normalizedRoot)) {
-    throw new Error(`Path "${relativeOrAbs}" escapes the assigned worktree.`);
-  }
-
-  let probe = candidate;
-  const suffixParts: string[] = [];
-
-  if (allowMissing) {
-    while (!fs.existsSync(probe)) {
-      const parent = path.dirname(probe);
-      if (parent === probe) break;
-      suffixParts.unshift(path.basename(probe));
-      probe = parent;
-    }
-  }
-
-  const realExisting = fs.realpathSync(probe);
-  const finalResolved =
-    suffixParts.length > 0 ? path.join(realExisting, ...suffixParts) : realExisting;
-
-  if (finalResolved !== realRoot && !finalResolved.startsWith(normalizedRoot)) {
-    throw new Error(`Path "${relativeOrAbs}" escapes the assigned worktree.`);
-  }
-  const relative = path.relative(realRoot, finalResolved);
-  if (isForbiddenGitSubpath(relative)) {
-    throw new Error(`Access to protected git path is forbidden: ${relative}`);
-  }
-  return finalResolved;
+  return message;
 }
 
 function normalizeBaseUrl(raw: string): string {
@@ -210,10 +202,7 @@ export class OllamaAdapter implements RuntimeAdapter {
 
   async checkAuth(options?: { timeoutMs?: number; redact?: boolean }): Promise<AuthStatus> {
     const checkedAt = nowIso();
-    const timeoutMs = Math.min(
-      options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
-      DEFAULT_PROBE_TIMEOUT_MS,
-    );
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
 
     let versionUrl: string;
     let tagsUrl: string;
@@ -279,18 +268,20 @@ export class OllamaAdapter implements RuntimeAdapter {
         state: 'daemon_stopped',
         authMethod: 'local_none',
         warnings: [],
-        error: redactSecrets(err instanceof Error ? err.message : String(err)),
+        error: redactSecrets(formatOllamaFetchError(versionUrl, err)),
         checkedAt,
       };
     }
   }
 
   async listModels(options?: { timeoutMs?: number }): Promise<readonly string[]> {
-    const timeoutMs = Math.min(
-      options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
-      DEFAULT_PROBE_TIMEOUT_MS,
-    );
-    const url = await this.validatedUrl('/api/tags');
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+    let url: string;
+    try {
+      url = await this.validatedUrl('/api/tags');
+    } catch {
+      return [];
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     timer.unref?.();
@@ -309,11 +300,30 @@ export class OllamaAdapter implements RuntimeAdapter {
   async healthPing(options?: {
     mode?: 'control_plane' | 'minimal_inference';
     timeoutMs?: number;
+    redact?: boolean;
+    authStatus?: AuthStatus;
   }): Promise<HealthPingResult> {
     const mode = options?.mode ?? 'control_plane';
     const startedAt = Date.now();
     const checkedAt = nowIso();
-    const auth = await this.checkAuth({ timeoutMs: options?.timeoutMs });
+    const auth =
+      options?.authStatus ??
+      (await this.checkAuth({ timeoutMs: options?.timeoutMs, redact: options?.redact }));
+
+    if (mode === 'minimal_inference') {
+      return {
+        runtimeId: this.id,
+        mode,
+        ok: false,
+        latencyMs: Date.now() - startedAt,
+        version: auth.version,
+        warnings: auth.warnings,
+        errorCode: 'UNSUPPORTED',
+        errorMessage: 'minimal_inference ping is not implemented for ollama.',
+        checkedAt,
+      };
+    }
+
     let availableModels: readonly string[] = [];
     if (auth.state === 'authenticated' || auth.state === 'needs_model') {
       try {
@@ -352,6 +362,20 @@ export class OllamaAdapter implements RuntimeAdapter {
     const abortController = new AbortController();
     const pendingPermissions = new Map<string, (decision: PermissionDecision) => void>();
     let cancelled = false;
+    let timedOut = false;
+
+    let timeoutTimer: NodeJS.Timeout | undefined;
+    if (req.timeoutMs && req.timeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        abortController.abort('Timeout');
+        for (const [reqId, resolver] of pendingPermissions) {
+          pendingPermissions.delete(reqId);
+          resolver({ requestId: reqId, decision: 'deny', reason: 'Turn timed out' });
+        }
+      }, req.timeoutMs);
+      timeoutTimer.unref?.();
+    }
 
     const waitForPermission = (
       requestId: string,
@@ -485,9 +509,18 @@ export class OllamaAdapter implements RuntimeAdapter {
           let result = '';
           if (toolName === 'read_file') {
             const target = resolveContainedPath(req.worktreePath, String(args.path ?? ''));
+            const stat = fs.statSync(target);
+            if (!stat.isFile()) {
+              throw new Error(`Path "${String(args.path ?? '')}" is not a regular file.`);
+            }
+            if (stat.size > MAX_READ_FILE_BYTES) {
+              throw new Error(
+                `File "${String(args.path ?? '')}" exceeds the ${MAX_READ_FILE_BYTES}-byte read limit.`,
+              );
+            }
             result = fs.readFileSync(target, 'utf8');
           } else if (toolName === 'write_file') {
-            const target = resolveContainedPath(req.worktreePath, String(args.path ?? ''), true);
+            const target = resolveContainedPath(req.worktreePath, String(args.path ?? ''));
             fs.mkdirSync(path.dirname(target), { recursive: true });
             fs.writeFileSync(target, String(args.content ?? ''), 'utf8');
             result = `Wrote ${String(args.path ?? '')}`;
@@ -499,10 +532,20 @@ export class OllamaAdapter implements RuntimeAdapter {
             const cmdArgs = Array.isArray(args.args)
               ? args.args.filter((a): a is string => typeof a === 'string')
               : [];
+            if (req.ironmanMode) {
+              const baseCmd = path.basename(cmd).toLowerCase();
+              if (IRONMAN_BLOCKED_COMMANDS.has(baseCmd)) {
+                throw new Error(
+                  `Command "${cmd}" is blocked in Ironman Mode (network/shell-escape restriction).`,
+                );
+              }
+            }
             const res = await execCommand(cmd, cmdArgs, {
               cwd: req.worktreePath,
-              timeoutMs: 15_000,
+              timeoutMs: req.timeoutMs ? Math.min(15_000, req.timeoutMs) : 15_000,
+              envOverrides: req.envOverrides,
               ironmanMode: req.ironmanMode,
+              signal: abortController.signal,
             });
             result = `${res.stdout}${res.stderr ? `\n${res.stderr}` : ''}`.trim();
           } else {
@@ -537,12 +580,12 @@ export class OllamaAdapter implements RuntimeAdapter {
 
       try {
         for (let iter = 0; iter < this.maxToolIterations; iter++) {
-          if (cancelled) {
+          if (cancelled || timedOut) {
             queue.push({
               type: 'turn_complete',
               timestamp: nowIso(),
               sessionId,
-              stopReason: 'cancelled',
+              stopReason: cancelled ? 'cancelled' : 'timeout',
               finalText: finalText || undefined,
               durationMs: Date.now() - startedAt,
             });
@@ -676,7 +719,7 @@ export class OllamaAdapter implements RuntimeAdapter {
           type: 'turn_complete',
           timestamp: nowIso(),
           sessionId,
-          stopReason: cancelled ? 'cancelled' : 'completed',
+          stopReason: cancelled ? 'cancelled' : timedOut ? 'timeout' : 'completed',
           finalText: finalText || undefined,
           usage,
           durationMs: Date.now() - startedAt,
@@ -691,12 +734,21 @@ export class OllamaAdapter implements RuntimeAdapter {
             finalText: finalText || undefined,
             durationMs: Date.now() - startedAt,
           });
+        } else if (timedOut) {
+          queue.push({
+            type: 'turn_complete',
+            timestamp: nowIso(),
+            sessionId,
+            stopReason: 'timeout',
+            finalText: finalText || undefined,
+            durationMs: Date.now() - startedAt,
+          });
         } else {
           queue.push({
             type: 'error',
             timestamp: nowIso(),
             code: 'UNKNOWN',
-            message: redactSecrets(err instanceof Error ? err.message : String(err)),
+            message: redactSecrets(formatOllamaFetchError(chatUrl, err)),
             recoverable: false,
           });
           queue.push({
@@ -708,6 +760,7 @@ export class OllamaAdapter implements RuntimeAdapter {
           });
         }
       } finally {
+        if (timeoutTimer) clearTimeout(timeoutTimer);
         queue.close();
       }
     };

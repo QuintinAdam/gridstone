@@ -19,7 +19,7 @@ const OMP_CAPABILITIES: RuntimeCapabilities = {
   supportsStreamingDeltas: true,
   supportsThinkingStream: true,
   supportsSessionResume: true,
-  supportsNativeFork: true,
+  supportsNativeFork: false,
   supportsInteractivePermissions: true,
   permissionTransport: 'rpc_ndjson',
   supportsMidTurnSteering: true,
@@ -30,13 +30,14 @@ const OMP_CAPABILITIES: RuntimeCapabilities = {
 function mapOmpApprovalMode(mode: ApprovalMode): string {
   switch (mode) {
     case 'plan':
-      return 'plan';
+    case 'ask':
+      return 'always-ask';
     case 'accept_edits':
-      return 'auto-edit';
+      return 'write';
     case 'yolo':
       return 'yolo';
     default:
-      return 'ask';
+      return 'always-ask';
   }
 }
 
@@ -54,10 +55,17 @@ export function buildOmpArgs(req: TurnRequest, options?: OmpBuildArgsOptions): s
       ]
     : ['-p', '--mode=json', '--no-pty', `--approval-mode=${mapOmpApprovalMode(req.approvalMode)}`];
 
+  if (req.approvalMode === 'plan') {
+    args.push(
+      '--append-system-prompt=Read-only planning mode: inspect files and propose a plan without editing files or running destructive commands.',
+    );
+  }
+
   if (req.resume && req.sessionId) {
     args.push(`--restore=${req.sessionId}`);
   } else if (req.forkFromSessionId) {
-    args.push(`--restore=${req.forkFromSessionId}`, '--fork');
+    // omp v19.4.4 does not support --fork; restore the source session instead.
+    args.push(`--restore=${req.forkFromSessionId}`);
   }
 
   if (req.model) {
@@ -69,7 +77,7 @@ export function buildOmpArgs(req: TurnRequest, options?: OmpBuildArgsOptions): s
   }
 
   if (req.maxBudgetUsd !== undefined && Number.isFinite(req.maxBudgetUsd)) {
-    args.push(`--max-budget-usd=${req.maxBudgetUsd}`);
+    args.push(`--max-cost=${req.maxBudgetUsd}`);
   }
 
   if (req.ironmanMode) {
@@ -95,6 +103,10 @@ export class OmpAdapter extends BasePiFamilyAdapter {
 
   protected override getLoginCommand(): readonly string[] {
     return ['omp', 'login'];
+  }
+
+  protected override shouldEmitExitErrorAfterComplete(exitCode: number | null): boolean {
+    return exitCode === OMP_BUDGET_EXCEEDED_EXIT_CODE;
   }
 
   protected override handleNonZeroExit(ctx: PiTurnExitContext): boolean {

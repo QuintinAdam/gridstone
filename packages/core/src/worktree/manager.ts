@@ -1,7 +1,8 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { SecurityError } from '../security/errors.js';
-import { assertSafePath } from '../security/paths.js';
+import { assertSafePath, expandTilde } from '../security/paths.js';
 import { safeSpawn } from '../security/spawn.js';
 import type { WorktreeMode } from '../types/domain.js';
 
@@ -79,7 +80,9 @@ function assertValidRef(ref: string): void {
 }
 
 function sanitizeBranchForDir(branch: string): string {
-  return branch.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'worktree';
+  const base = branch.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'worktree';
+  const suffix = crypto.createHash('sha256').update(branch).digest('hex').slice(0, 8);
+  return `${base}-${suffix}`;
 }
 
 export class WorktreeManager {
@@ -87,7 +90,7 @@ export class WorktreeManager {
     assertValidBranchName(options.branch);
     const baseRef = options.baseRef ?? 'HEAD';
     assertValidRef(baseRef);
-    const repoPath = fs.realpathSync(options.repoPath);
+    const repoPath = fs.realpathSync(expandTilde(options.repoPath));
 
     if (options.mode === 'branch-only') {
       const args = options.existingBranch
@@ -110,10 +113,12 @@ export class WorktreeManager {
       };
     }
 
-    const worktreeRoot = options.worktreeRoot ?? path.join(repoPath, '.gridstone-worktrees');
+    const worktreeRoot = options.worktreeRoot
+      ? expandTilde(options.worktreeRoot)
+      : path.join(repoPath, '.gridstone-worktrees');
     fs.mkdirSync(worktreeRoot, { recursive: true, mode: 0o700 });
     const targetPath = options.worktreePath
-      ? assertSafePath(worktreeRoot, options.worktreePath)
+      ? assertSafePath(worktreeRoot, expandTilde(options.worktreePath))
       : assertSafePath(worktreeRoot, sanitizeBranchForDir(options.branch));
 
     if (options.mode === 'custom') {
@@ -172,8 +177,9 @@ export class WorktreeManager {
   }
 
   async list(repoPath: string): Promise<WorktreeInfo[]> {
+    const resolvedRepoPath = expandTilde(repoPath);
     const res = await safeSpawn('git', ['worktree', 'list', '--porcelain'], {
-      cwd: repoPath,
+      cwd: resolvedRepoPath,
       timeoutMs: 15_000,
     });
     if (res.exitCode !== 0) {
@@ -222,15 +228,39 @@ export class WorktreeManager {
   async remove(
     repoPath: string,
     worktreePath: string,
-    options: { force?: boolean; deleteBranch?: string } = {},
+    options: { force?: boolean; deleteBranch?: string; worktreeRoot?: string } = {},
   ): Promise<void> {
     if (!worktreePath || worktreePath.includes('\0')) {
       throw new SecurityError('INVALID_SPAWN', 'Invalid worktreePath');
     }
+    const resolvedRepoPath = fs.realpathSync(expandTilde(repoPath));
+    const expandedTarget = expandTilde(worktreePath);
+    const resolvedTarget = fs.existsSync(expandedTarget)
+      ? fs.realpathSync(expandedTarget)
+      : path.resolve(resolvedRepoPath, expandedTarget);
+
+    if (resolvedTarget === resolvedRepoPath) {
+      throw new SecurityError(
+        'PATH_TRAVERSAL',
+        `Refusing to remove the main repository path: ${worktreePath}`,
+      );
+    }
+
+    if (options.worktreeRoot) {
+      const realRoot = fs.realpathSync(expandTilde(options.worktreeRoot));
+      const safeTarget = assertSafePath(realRoot, resolvedTarget);
+      if (safeTarget === realRoot) {
+        throw new SecurityError(
+          'PATH_TRAVERSAL',
+          `Refusing to remove the worktree root directory itself: ${worktreePath}`,
+        );
+      }
+    }
+
     const args = options.force
-      ? ['worktree', 'remove', '--force', '--', worktreePath]
-      : ['worktree', 'remove', '--', worktreePath];
-    const res = await safeSpawn('git', args, { cwd: repoPath, timeoutMs: 30_000 });
+      ? ['worktree', 'remove', '--force', '--', resolvedTarget]
+      : ['worktree', 'remove', '--', resolvedTarget];
+    const res = await safeSpawn('git', args, { cwd: resolvedRepoPath, timeoutMs: 30_000 });
     if (res.exitCode !== 0) {
       throw new Error(`git worktree remove failed: ${res.stderr.trim() || res.stdout.trim()}`);
     }
@@ -238,19 +268,30 @@ export class WorktreeManager {
     if (options.deleteBranch) {
       assertValidBranchName(options.deleteBranch);
       const delArgs = ['branch', options.force ? '-D' : '-d', '--', options.deleteBranch];
-      await safeSpawn('git', delArgs, { cwd: repoPath, timeoutMs: 15_000 });
+      const delRes = await safeSpawn('git', delArgs, { cwd: resolvedRepoPath, timeoutMs: 15_000 });
+      if (delRes.exitCode !== 0) {
+        throw new Error(
+          `git branch delete failed: ${delRes.stderr.trim() || delRes.stdout.trim()}`,
+        );
+      }
     }
   }
 
   async prune(repoPath: string): Promise<void> {
-    const res = await safeSpawn('git', ['worktree', 'prune'], { cwd: repoPath, timeoutMs: 15_000 });
+    const res = await safeSpawn('git', ['worktree', 'prune'], {
+      cwd: expandTilde(repoPath),
+      timeoutMs: 15_000,
+    });
     if (res.exitCode !== 0) {
       throw new Error(`git worktree prune failed: ${res.stderr.trim()}`);
     }
   }
 
   async getCurrentCommit(cwd: string): Promise<string> {
-    const res = await safeSpawn('git', ['rev-parse', 'HEAD'], { cwd, timeoutMs: 10_000 });
+    const res = await safeSpawn('git', ['rev-parse', 'HEAD'], {
+      cwd: expandTilde(cwd),
+      timeoutMs: 10_000,
+    });
     if (res.exitCode !== 0) {
       throw new Error(`git rev-parse HEAD failed: ${res.stderr.trim()}`);
     }
@@ -258,38 +299,55 @@ export class WorktreeManager {
   }
 
   async getChangedFiles(cwd: string, baseRef?: string): Promise<string[]> {
+    const resolvedCwd = expandTilde(cwd);
     const files = new Set<string>();
 
     if (baseRef) {
       assertValidRef(baseRef);
-      const diffRes = await safeSpawn('git', ['diff', '--name-only', `${baseRef}...HEAD`, '--'], {
-        cwd,
-        timeoutMs: 15_000,
-      });
-      if (diffRes.exitCode === 0) {
-        for (const line of diffRes.stdout.split(/\r?\n/)) {
-          if (line.trim()) {
-            files.add(line.trim());
-          }
+      const diffRes = await safeSpawn(
+        'git',
+        ['diff', '--name-only', '-z', `${baseRef}...HEAD`, '--'],
+        {
+          cwd: resolvedCwd,
+          timeoutMs: 15_000,
+        },
+      );
+      if (diffRes.exitCode !== 0) {
+        throw new Error(
+          `git diff --name-only failed: ${diffRes.stderr.trim() || diffRes.stdout.trim()}`,
+        );
+      }
+      for (const entry of diffRes.stdout.split('\0')) {
+        if (entry) {
+          files.add(entry);
         }
       }
     }
 
-    const statusRes = await safeSpawn('git', ['status', '--porcelain'], {
-      cwd,
+    const statusRes = await safeSpawn('git', ['status', '--porcelain', '-z'], {
+      cwd: resolvedCwd,
       timeoutMs: 15_000,
     });
-    if (statusRes.exitCode === 0) {
-      for (const line of statusRes.stdout.split(/\r?\n/)) {
-        if (line.length < 4) {
-          continue;
-        }
-        const rawPath = line.slice(3).trim();
-        const arrowIdx = rawPath.indexOf(' -> ');
-        const filePath = arrowIdx >= 0 ? rawPath.slice(arrowIdx + 4) : rawPath;
-        if (filePath) {
-          files.add(filePath);
-        }
+    if (statusRes.exitCode !== 0) {
+      throw new Error(
+        `git status --porcelain failed: ${statusRes.stderr.trim() || statusRes.stdout.trim()}`,
+      );
+    }
+
+    const tokens = statusRes.stdout.split('\0');
+    for (let i = 0; i < tokens.length; i += 1) {
+      const entry = tokens[i];
+      if (!entry || entry.length < 4) {
+        continue;
+      }
+      const status = entry.slice(0, 2);
+      const filePath = entry.slice(3);
+      if (filePath) {
+        files.add(filePath);
+      }
+      // In `-z` porcelain format, rename/copy entries are followed by the source path token.
+      if (status[0] === 'R' || status[0] === 'C' || status[1] === 'R' || status[1] === 'C') {
+        i += 1;
       }
     }
 
@@ -304,7 +362,7 @@ export class WorktreeManager {
         })()
       : ['diff', '--numstat', '--'];
 
-    const res = await safeSpawn('git', args, { cwd, timeoutMs: 15_000 });
+    const res = await safeSpawn('git', args, { cwd: expandTilde(cwd), timeoutMs: 15_000 });
     if (res.exitCode !== 0) {
       throw new Error(`git diff --numstat failed: ${res.stderr.trim()}`);
     }

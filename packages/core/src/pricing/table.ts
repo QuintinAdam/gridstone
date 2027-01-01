@@ -81,6 +81,12 @@ export const MODEL_PRICING_TABLE: Readonly<Record<string, ModelPricing>> = {
     cacheReadPerMillion: 1.5,
     cacheWritePerMillion: 18.75,
   },
+  'claude-sonnet-4-6': {
+    inputPerMillion: 3,
+    outputPerMillion: 15,
+    cacheReadPerMillion: 0.3,
+    cacheWritePerMillion: 3.75,
+  },
   'claude-sonnet-4-5': {
     inputPerMillion: 3,
     outputPerMillion: 15,
@@ -237,6 +243,17 @@ function roundUsd(value: number): number {
   return Math.round(value * 1_000_000) / 1_000_000;
 }
 
+function matchesPrefixBoundary(candidate: string, key: string): boolean {
+  if (!candidate.startsWith(key)) {
+    return false;
+  }
+  if (candidate.length === key.length) {
+    return true;
+  }
+  const next = candidate[key.length];
+  return next === '-' || next === ':' || next === '@' || next === '.' || next === '_';
+}
+
 export function lookupModelPricing(model: string, runtime?: RuntimeId): ModelPricing | null {
   if (runtime && LOCAL_FREE_RUNTIMES.has(runtime)) {
     return ZERO_PRICING;
@@ -258,7 +275,7 @@ export function lookupModelPricing(model: string, runtime?: RuntimeId): ModelPri
   }
 
   for (const key of SORTED_PRICING_KEYS) {
-    if (normalized.startsWith(key) || afterSlash.startsWith(key)) {
+    if (matchesPrefixBoundary(normalized, key) || matchesPrefixBoundary(afterSlash, key)) {
       return MODEL_PRICING_TABLE[key]!;
     }
   }

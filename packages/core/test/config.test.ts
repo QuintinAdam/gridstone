@@ -86,6 +86,10 @@ describe('config schemas & trust hash quarantine', () => {
   });
 
   it('quarantines untrusted executable fields while preserving safe declarative fields', () => {
+    const customPresetPath = path.join(repoDir, '.gridstone', 'custom.yaml');
+    fs.mkdirSync(path.dirname(customPresetPath), { recursive: true });
+    fs.writeFileSync(customPresetPath, 'version: 1\nid: custom\nstages: []\n');
+
     const localCfg = {
       displayName: 'My Team Repo',
       defaultPreset: 'quick-strike',
@@ -110,19 +114,42 @@ describe('config schemas & trust hash quarantine', () => {
     expect(untrusted.commands).toEqual({});
     expect(untrusted.worktreeCommand).toBeUndefined();
 
-    // Trusted
-    const hash = computeTrustHash(localCfg);
+    // Trusted (includes custom preset file contents in hash)
+    const hash = computeTrustHash(localCfg, repoDir);
     const trusted = manager.resolveEffectiveRepoConfig(repoDir, { trustedLocalHash: hash });
     expect(trusted.trustStatus.trusted).toBe(true);
     expect(trusted.trustStatus.quarantined).toBe(false);
     expect(trusted.commands).toEqual({ test: ['pnpm', 'test'] });
     expect(trusted.worktreeCommand).toEqual(['scripts/make-wt']);
 
+    // Mutating custom preset file contents invalidates trust hash
+    fs.writeFileSync(customPresetPath, 'version: 1\nid: custom\nstages: [evil]\n');
+    const mutatedPreset = manager.resolveEffectiveRepoConfig(repoDir, { trustedLocalHash: hash });
+    expect(mutatedPreset.trustStatus.quarantined).toBe(true);
+
+    // Missing/escaping custom preset fails closed
+    const escaping = { ...localCfg, presets: { custom: '../outside.yaml' } };
+    expect(partitionLocalConfig(escaping, hash, repoDir).quarantined).toBe(true);
+
     // Mutating executable command invalidates trust hash
     const tampered = { ...localCfg, commands: { test: ['evil-bin'] } };
-    const partitioned = partitionLocalConfig(tampered, hash);
+    const partitioned = partitionLocalConfig(tampered, hash, repoDir);
     expect(partitioned.quarantined).toBe(true);
     expect(partitioned.safeConfig.commands).toBeUndefined();
+  });
+
+  it('normalizes empty executable fields, rejects traversal/bad regex, and reports file path on parse errors', () => {
+    expect(computeTrustHash({})).toBe(
+      computeTrustHash({ commands: {}, worktreeCommand: [], presets: {} }),
+    );
+    expect(() => RepoLocalConfigSchema.parse({ agentDocs: ['../secret.md'] })).toThrow();
+    expect(() => RepoLocalConfigSchema.parse({ skillDirs: ['ok/../bad'] })).toThrow();
+    expect(() =>
+      RepoLocalConfigSchema.parse({ guardrails: { piiAudit: { extraPatterns: ['[unclosed'] } } }),
+    ).toThrow();
+
+    fs.writeFileSync(manager.settingsPath, '{ invalid json');
+    expect(() => manager.readSettings()).toThrow(manager.settingsPath);
   });
 
   it('applies full precedence chain', () => {

@@ -1,4 +1,9 @@
-import type { AuthStatus, HealthPingResult, RuntimeId } from '@gridstone/core';
+import {
+  type AuthStatus,
+  type HealthPingResult,
+  type RuntimeId,
+  redactPaths,
+} from '@gridstone/core';
 import type { RuntimeRegistry } from './registry.js';
 import { DEFAULT_PROBE_TIMEOUT_MS } from './utils/binary.js';
 import { redactDiagnosticText } from './utils/redact.js';
@@ -42,13 +47,18 @@ export interface DoctorReport {
   };
 }
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: () => T): Promise<T> {
-  return new Promise<T>((resolve) => {
+type TimeoutOutcome<T> =
+  | { readonly status: 'ok'; readonly value: T }
+  | { readonly status: 'timeout' }
+  | { readonly status: 'error'; readonly error: unknown };
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<TimeoutOutcome<T>> {
+  return new Promise<TimeoutOutcome<T>>((resolve) => {
     let settled = false;
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      resolve(fallback());
+      resolve({ status: 'timeout' });
     }, timeoutMs);
     timer.unref?.();
 
@@ -57,13 +67,13 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: () => 
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        resolve(value);
+        resolve({ status: 'ok', value });
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        resolve(fallback());
+        resolve({ status: 'error', error });
       });
   });
 }
@@ -71,6 +81,11 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: () => 
 function sanitizeAuthStatus(auth: AuthStatus, redact: boolean): AuthStatus {
   return {
     ...auth,
+    binaryPath: auth.binaryPath
+      ? redact
+        ? redactPaths(auth.binaryPath)
+        : auth.binaryPath
+      : undefined,
     accountLabel: auth.accountLabel ? redactDiagnosticText(auth.accountLabel, redact) : undefined,
     warnings: auth.warnings.map((w) => redactDiagnosticText(w, redact)),
     error: auth.error ? redactDiagnosticText(auth.error, redact) : undefined,
@@ -89,10 +104,7 @@ export async function runDoctor(
   registry: RuntimeRegistry,
   options: DoctorOptions = {},
 ): Promise<DoctorReport> {
-  const timeoutMs = Math.min(
-    options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
-    DEFAULT_PROBE_TIMEOUT_MS,
-  );
+  const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS);
   const redact = options.redact ?? true;
   const pingMode = options.pingMode ?? 'control_plane';
   const checkedAt = nowIso();
@@ -103,38 +115,75 @@ export async function runDoctor(
 
   const entries = await Promise.all(
     adapters.map(async (adapter): Promise<DoctorRuntimeEntry> => {
-      const authRaw = await withTimeout(
+      const authOutcome = await withTimeout(
         adapter.checkAuth({ timeoutMs, redact }),
         timeoutMs + 250,
-        () => ({
-          runtimeId: adapter.id,
-          state: 'misconfigured' as const,
-          warnings: [],
-          error: `Auth probe timed out after ${timeoutMs}ms.`,
-          checkedAt: nowIso(),
-        }),
       );
+      const authRaw: AuthStatus =
+        authOutcome.status === 'ok'
+          ? authOutcome.value
+          : authOutcome.status === 'timeout'
+            ? {
+                runtimeId: adapter.id,
+                state: 'misconfigured',
+                warnings: [],
+                error: `Auth probe timed out after ${timeoutMs}ms.`,
+                checkedAt: nowIso(),
+              }
+            : {
+                runtimeId: adapter.id,
+                state: 'misconfigured',
+                warnings: [],
+                error: `Auth probe failed: ${
+                  authOutcome.error instanceof Error
+                    ? authOutcome.error.message
+                    : String(authOutcome.error)
+                }`,
+                checkedAt: nowIso(),
+              };
       const auth = sanitizeAuthStatus(authRaw, redact);
 
       let ping: HealthPingResult | undefined;
       if (options.ping) {
-        const pingRaw = await withTimeout(
+        const pingTimeoutMs =
+          pingMode === 'minimal_inference' ? Math.max(timeoutMs, 10_000) : timeoutMs;
+        const pingOutcome = await withTimeout(
           adapter.healthPing({
             mode: pingMode,
-            timeoutMs: pingMode === 'minimal_inference' ? 10_000 : timeoutMs,
+            timeoutMs: pingTimeoutMs,
+            redact,
+            authStatus: authOutcome.status === 'ok' ? authOutcome.value : undefined,
           }),
-          (pingMode === 'minimal_inference' ? 10_000 : timeoutMs) + 250,
-          () => ({
-            runtimeId: adapter.id,
-            mode: pingMode,
-            ok: false,
-            latencyMs: timeoutMs,
-            warnings: [],
-            errorCode: 'TIMEOUT' as const,
-            errorMessage: `Health ping timed out after ${timeoutMs}ms.`,
-            checkedAt: nowIso(),
-          }),
+          pingTimeoutMs + 250,
         );
+        const pingRaw: HealthPingResult =
+          pingOutcome.status === 'ok'
+            ? pingOutcome.value
+            : pingOutcome.status === 'timeout'
+              ? {
+                  runtimeId: adapter.id,
+                  mode: pingMode,
+                  ok: false,
+                  latencyMs: pingTimeoutMs,
+                  warnings: [],
+                  errorCode: 'TIMEOUT',
+                  errorMessage: `Health ping timed out after ${pingTimeoutMs}ms.`,
+                  checkedAt: nowIso(),
+                }
+              : {
+                  runtimeId: adapter.id,
+                  mode: pingMode,
+                  ok: false,
+                  latencyMs: pingTimeoutMs,
+                  warnings: [],
+                  errorCode: 'RUNTIME_ERROR',
+                  errorMessage: `Health ping failed: ${
+                    pingOutcome.error instanceof Error
+                      ? pingOutcome.error.message
+                      : String(pingOutcome.error)
+                  }`,
+                  checkedAt: nowIso(),
+                };
         ping = sanitizePingResult(pingRaw, redact);
       }
 

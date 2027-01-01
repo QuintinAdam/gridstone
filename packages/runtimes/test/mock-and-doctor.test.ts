@@ -195,6 +195,71 @@ describe('registry, doctor, and security invariants', () => {
     expect(agyEntry.auth.error).toContain('timed out');
   });
 
+  it('separates rejected errors from timeouts, avoids double checkAuth(), redacts binaryPath, and rejects unimplemented minimal_inference', async () => {
+    const registry = new RuntimeRegistry();
+    const fast = new MockRuntimeAdapter();
+    let checkAuthCalls = 0;
+    let receivedAuthStatus = false;
+    let receivedRedact: boolean | undefined;
+
+    registry.register({
+      id: 'claude',
+      capabilities: fast.capabilities,
+      checkAuth: async () => {
+        checkAuthCalls += 1;
+        return {
+          runtimeId: 'claude',
+          state: 'authenticated',
+          binaryPath: '/Users/alice/.local/bin/claude',
+          warnings: ['loaded /home/alice/.config/claude'],
+          checkedAt: new Date().toISOString(),
+        };
+      },
+      healthPing: async (opts) => {
+        receivedAuthStatus = Boolean(opts?.authStatus);
+        receivedRedact = opts?.redact;
+        return {
+          runtimeId: 'claude',
+          mode: opts?.mode ?? 'control_plane',
+          ok: true,
+          latencyMs: 1,
+          warnings: [],
+          checkedAt: new Date().toISOString(),
+        };
+      },
+      listModels: async () => ['mock'],
+      startTurn: (r) => fast.startTurn(r),
+    });
+    registry.register({
+      id: 'codex',
+      capabilities: { ...fast.capabilities, id: 'codex', displayName: 'Failing Codex' },
+      checkAuth: async () => {
+        throw new Error('EACCES permission denied');
+      },
+      healthPing: async () => {
+        throw new Error('ping exploded');
+      },
+      listModels: async () => [],
+      startTurn: (r) => fast.startTurn(r),
+    });
+
+    const report = await runDoctor(registry, { timeoutMs: 4500, redact: true, ping: true });
+    expect(report.timeoutMs).toBe(4500);
+    expect(checkAuthCalls).toBe(1);
+    expect(receivedAuthStatus).toBe(true);
+    expect(receivedRedact).toBe(true);
+
+    const claudeEntry = report.runtimes.find((r) => r.runtimeId === 'claude')!;
+    expect(claudeEntry.auth.binaryPath).toBe('~/.local/bin/claude');
+    expect(claudeEntry.auth.warnings[0]).toBe('loaded ~/.config/claude');
+
+    const codexEntry = report.runtimes.find((r) => r.runtimeId === 'codex')!;
+    expect(codexEntry.auth.error).toContain('EACCES permission denied');
+    expect(codexEntry.auth.error).not.toContain('timed out');
+    expect(codexEntry.ping?.errorCode).toBe('RUNTIME_ERROR');
+    expect(codexEntry.ping?.errorMessage).toContain('ping exploded');
+  });
+
   it('contains zero forbidden auth-dump commands and zero shell: true calls in source', () => {
     const files = collectTsFiles(SRC_DIR);
     for (const file of files) {

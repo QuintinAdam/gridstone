@@ -93,9 +93,37 @@ describe('detector/stack-detector', () => {
     expect(profile.frameworks).toContain('rspec');
     expect(profile.proposedCommands.validate).toEqual(['terraform', 'validate']);
     expect(profile.proposedCommands.format).toEqual(['cargo', 'fmt', '--check']);
+    expect(profile.proposedCommands['test:rust']).toEqual(['cargo', 'test']);
+    expect(profile.proposedCommands['test:python']).toEqual(['uv', 'run', 'pytest']);
+    expect(profile.proposedCommands['test:go']).toEqual(['go', 'test', './...']);
     expect(profile.toolchains.ruby).toBe('3.4.1');
     expect(profile.toolchains.go).toBe('1.24');
     expect(profile.safetyRules.length).toBeGreaterThan(0);
+  });
+
+  it('strips comments, separates Justfile targets, detects monorepo markers, and reads commondir/packed-refs', () => {
+    const repo = path.join(tmpDir, 'mono');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.git', 'HEAD'), '0123456789abcdef0123456789abcdef01234567\n');
+    fs.writeFileSync(
+      path.join(repo, '.git', 'packed-refs'),
+      '# pack-refs\n0123456789abcdef0123456789abcdef01234567 refs/remotes/origin/master\n',
+    );
+    fs.writeFileSync(path.join(repo, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+    fs.writeFileSync(path.join(repo, 'Gemfile'), "# gem 'rails'\ngem 'sidekiq'\n");
+    fs.writeFileSync(path.join(repo, 'pyproject.toml'), '[project]\nname = "demo"\n# django\n');
+    fs.writeFileSync(path.join(repo, 'Justfile'), 'build:\n    echo ok\n');
+
+    const profile = detectRepoStack(repo);
+    expect(profile.defaultBranch).toBe('master');
+    expect(profile.frameworks).not.toContain('rails');
+    expect(profile.frameworks).toContain('sidekiq');
+    expect(profile.frameworks).not.toContain('django');
+    expect(profile.hasMakefile).toBe(false);
+    expect(profile.makefileTargets).toEqual([]);
+    expect(profile.hasJustfile).toBe(true);
+    expect(profile.justfileTargets).toEqual(['build']);
+    expect(profile.monorepo).toContain('pnpm-workspace');
   });
 });
 
@@ -123,5 +151,19 @@ describe('detector/scanner', () => {
 
     const found = scanWorkspace(tmpDir, { maxDepth: 2 });
     expect(found.map((r) => r.name)).toEqual(['alpha', 'beta']);
+  });
+
+  it('follows symlinked repo directories with loop protection and tie-breaks duplicate names by path', () => {
+    const externalRepo = path.join(tmpDir, 'ext-real');
+    fs.mkdirSync(path.join(externalRepo, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(externalRepo, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+
+    const scanRoot = path.join(tmpDir, 'root');
+    fs.mkdirSync(scanRoot, { recursive: true });
+    fs.symlinkSync(externalRepo, path.join(scanRoot, 'linked-repo'));
+    fs.symlinkSync(scanRoot, path.join(scanRoot, 'loop'));
+
+    const found = scanWorkspace(scanRoot, { maxDepth: 2 });
+    expect(found.map((r) => r.name)).toEqual(['ext-real']);
   });
 });

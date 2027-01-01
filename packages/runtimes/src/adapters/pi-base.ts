@@ -53,6 +53,15 @@ export function escapePositionalPrompt(prompt: string): readonly ['--', string] 
   return ['--', prompt];
 }
 
+export function assertSafeFlagValue(flagName: string, value: string): string {
+  if (value.includes('\0') || value.startsWith('-')) {
+    throw new Error(
+      `Invalid value for ${flagName}: must not start with '-' or contain null bytes.`,
+    );
+  }
+  return value;
+}
+
 export abstract class BasePiFamilyAdapter implements RuntimeAdapter {
   public abstract readonly id: RuntimeId;
   public abstract readonly capabilities: RuntimeCapabilities;
@@ -104,6 +113,10 @@ export abstract class BasePiFamilyAdapter implements RuntimeAdapter {
     };
   }
 
+  protected shouldEmitExitErrorAfterComplete(_exitCode: number | null): boolean {
+    return false;
+  }
+
   protected handleNonZeroExit(ctx: PiTurnExitContext): boolean {
     if (ctx.exitCode === null || ctx.exitCode === 0) return false;
     const isAuth = /auth|unauthorized|not logged in|api key/i.test(ctx.stderr);
@@ -129,10 +142,7 @@ export abstract class BasePiFamilyAdapter implements RuntimeAdapter {
 
   async checkAuth(options?: { timeoutMs?: number; redact?: boolean }): Promise<AuthStatus> {
     const checkedAt = nowIso();
-    const timeoutMs = Math.min(
-      options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
-      DEFAULT_PROBE_TIMEOUT_MS,
-    );
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
     const redact = options?.redact ?? true;
     const binaryPath = this.resolve();
 
@@ -157,10 +167,7 @@ export abstract class BasePiFamilyAdapter implements RuntimeAdapter {
   async listModels(options?: { timeoutMs?: number }): Promise<readonly string[]> {
     const binaryPath = this.resolve();
     if (!binaryPath) return [];
-    const timeoutMs = Math.min(
-      options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
-      DEFAULT_PROBE_TIMEOUT_MS,
-    );
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
     const res = await execCommand(binaryPath, ['models', '--json'], { timeoutMs, env: this.env });
     if (res.exitCode !== 0 || res.timedOut) return [];
     const parsed = parseJsonLine<unknown>(res.stdout);
@@ -182,11 +189,30 @@ export abstract class BasePiFamilyAdapter implements RuntimeAdapter {
   async healthPing(options?: {
     mode?: 'control_plane' | 'minimal_inference';
     timeoutMs?: number;
+    redact?: boolean;
+    authStatus?: AuthStatus;
   }): Promise<HealthPingResult> {
     const mode = options?.mode ?? 'control_plane';
     const startedAt = Date.now();
     const checkedAt = nowIso();
-    const auth = await this.checkAuth({ timeoutMs: options?.timeoutMs });
+    const auth =
+      options?.authStatus ??
+      (await this.checkAuth({ timeoutMs: options?.timeoutMs, redact: options?.redact }));
+
+    if (mode === 'minimal_inference') {
+      return {
+        runtimeId: this.id,
+        mode,
+        ok: false,
+        latencyMs: Date.now() - startedAt,
+        version: auth.version,
+        warnings: auth.warnings,
+        errorCode: 'UNSUPPORTED',
+        errorMessage: `minimal_inference ping is not implemented for ${this.id}.`,
+        checkedAt,
+      };
+    }
+
     const availableModels =
       auth.state === 'authenticated'
         ? await this.listModels({ timeoutMs: options?.timeoutMs })
@@ -274,12 +300,18 @@ export abstract class BasePiFamilyAdapter implements RuntimeAdapter {
     }
 
     const args = this.buildTurnArgs(req);
+    const dashDashIdx = args.indexOf('--');
+    const flagArgs = dashDashIdx === -1 ? args : args.slice(0, dashDashIdx);
+    const isPrintMode = flagArgs.includes('-p') || flagArgs.includes('--print');
     const child = safeSpawn(binaryPath, args, {
       cwd: req.worktreePath,
       env: this.env,
       envOverrides: req.envOverrides,
       ironmanMode: req.ironmanMode,
     });
+    if (isPrintMode && !child.stdin.destroyed && child.stdin.writable) {
+      child.stdin.end();
+    }
 
     const stdoutSplitter = new NdjsonLineSplitter();
     const stderrCollector = new StderrCollector({ env: this.env });
@@ -288,6 +320,7 @@ export abstract class BasePiFamilyAdapter implements RuntimeAdapter {
     let finalText = '';
     let lastUsage: TokenUsage | undefined;
     let turnCompleted = false;
+    let pendingAgentEnd: Extract<NormalizedAgentEvent, { type: 'turn_complete' }> | undefined;
     let cancelled = false;
     let timedOut = false;
 
@@ -449,7 +482,7 @@ export abstract class BasePiFamilyAdapter implements RuntimeAdapter {
               : raw.stopReason === 'error'
                 ? 'error'
                 : 'completed';
-        emit({
+        const completeEvent: Extract<NormalizedAgentEvent, { type: 'turn_complete' }> = {
           type: 'turn_complete',
           timestamp: nowIso(),
           sessionId,
@@ -457,7 +490,13 @@ export abstract class BasePiFamilyAdapter implements RuntimeAdapter {
           finalText: finalText || undefined,
           usage: lastUsage,
           durationMs: Date.now() - startedAt,
-        });
+        };
+        if (isPrintMode) {
+          // Defer terminal emission until process close so exit code 3 (budget exceeded) wins.
+          pendingAgentEnd = completeEvent;
+        } else {
+          emit(completeEvent);
+        }
         return;
       }
 
@@ -553,6 +592,19 @@ export abstract class BasePiFamilyAdapter implements RuntimeAdapter {
             usage: lastUsage,
             durationMs: Date.now() - startedAt,
           });
+        } else if (code !== null && code !== 0) {
+          this.handleNonZeroExit({
+            exitCode: code,
+            signal,
+            stderr: stderrCollector.getCombined(),
+            sessionId,
+            finalText,
+            lastUsage,
+            durationMs: Date.now() - startedAt,
+            emit,
+          });
+        } else if (pendingAgentEnd) {
+          emit(pendingAgentEnd);
         } else if (code === 0) {
           emit({
             type: 'turn_complete',
@@ -575,6 +627,23 @@ export abstract class BasePiFamilyAdapter implements RuntimeAdapter {
             emit,
           });
         }
+      } else if (
+        !cancelled &&
+        !timedOut &&
+        code !== null &&
+        code !== 0 &&
+        this.shouldEmitExitErrorAfterComplete(code)
+      ) {
+        this.handleNonZeroExit({
+          exitCode: code,
+          signal,
+          stderr: stderrCollector.getCombined(),
+          sessionId,
+          finalText,
+          lastUsage,
+          durationMs: Date.now() - startedAt,
+          emit,
+        });
       }
       queue.close();
     });
@@ -583,12 +652,12 @@ export abstract class BasePiFamilyAdapter implements RuntimeAdapter {
       turnId: req.turnId,
       events: queue,
       respondToPermission: async (decision: PermissionDecision): Promise<void> => {
-        if (!child.stdin.writable) return;
+        if (child.stdin.destroyed || !child.stdin.writable) return;
         const cmd = this.buildPermissionResponseCommand(decision);
         child.stdin.write(`${JSON.stringify(cmd)}\n`);
       },
       steer: async (message: string): Promise<void> => {
-        if (!child.stdin.writable) return;
+        if (child.stdin.destroyed || !child.stdin.writable) return;
         const cmd = this.buildSteerCommand(message);
         child.stdin.write(`${JSON.stringify(cmd)}\n`);
       },
@@ -597,7 +666,7 @@ export abstract class BasePiFamilyAdapter implements RuntimeAdapter {
         await cancelProcessGroup(child, {
           timings: this.cancelTimings,
           onProtocolCancel: () => {
-            if (child.stdin.writable) {
+            if (!child.stdin.destroyed && child.stdin.writable) {
               child.stdin.write(`${JSON.stringify(this.buildAbortCommand(req.turnId))}\n`);
             }
           },

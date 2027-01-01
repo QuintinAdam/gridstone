@@ -32,7 +32,8 @@ export interface RuntimeCapabilities {
     | 'rpc_ndjson'
     | 'in_process'
     | 'pty_fallback'
-    | 'flags_only';
+    | 'flags_only'
+    | 'none';
   readonly supportsMidTurnSteering: boolean;
   readonly supportsNativeCostUsd: boolean;
   readonly supportsNativeWorktree: boolean;
@@ -83,6 +84,7 @@ export interface HealthPingResult {
     | 'TIMEOUT'
     | 'NETWORK_BLOCKED'
     | 'CONFIG_INVALID'
+    | 'UNSUPPORTED'
     | 'RUNTIME_ERROR';
   readonly errorMessage?: string;
   readonly checkedAt: string;
@@ -219,6 +221,8 @@ export interface RuntimeAdapter {
   healthPing(options?: {
     mode?: 'control_plane' | 'minimal_inference';
     timeoutMs?: number;
+    redact?: boolean;
+    authStatus?: AuthStatus;
   }): Promise<HealthPingResult>;
   listModels(options?: { timeoutMs?: number }): Promise<readonly string[]>;
   startTurn(req: TurnRequest): Promise<TurnHandle>;

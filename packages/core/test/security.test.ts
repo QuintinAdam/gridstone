@@ -6,11 +6,14 @@ import {
   SecurityError,
   assertSafePath,
   clearRegisteredSecrets,
+  expandTilde,
   generateId,
   generateToken,
   getGridstoneHome,
   hashToken,
+  isLoopbackIp,
   redactObject,
+  redactPaths,
   redactSecrets,
   registerEnvSecret,
   safeSpawn,
@@ -63,10 +66,35 @@ describe('security/paths', () => {
     expect(() => assertSafePath(tmpRoot, 'escape-link/new-file.txt')).toThrow(SecurityError);
   });
 
-  it('blocks writes into .git/hooks and .git/config', () => {
+  it('blocks writes into .git/hooks, .git/config, .git/info/attributes, .git/modules/*/config, and .git pointer files', () => {
     expect(() => assertSafePath(tmpRoot, '.git/hooks/pre-commit')).toThrow(SecurityError);
     expect(() => assertSafePath(tmpRoot, '.git/config')).toThrow(SecurityError);
     expect(() => assertSafePath(tmpRoot, '.git/config.lock')).toThrow(SecurityError);
+    expect(() => assertSafePath(tmpRoot, '.git/info/attributes')).toThrow(SecurityError);
+    expect(() => assertSafePath(tmpRoot, '.git/modules/sub/config')).toThrow(SecurityError);
+
+    const wtDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-sec-wt-'));
+    try {
+      fs.writeFileSync(path.join(wtDir, '.git'), 'gitdir: /some/other/dir\n');
+      expect(() => assertSafePath(wtDir, '.git')).toThrow(SecurityError);
+    } finally {
+      fs.rmSync(wtDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects dangling symlinks and expands tilde in getGridstoneHome', () => {
+    const dangling = path.join(tmpRoot, 'dangling-link');
+    fs.symlinkSync(path.join(outsideDir, 'missing-target'), dangling);
+    expect(() => assertSafePath(tmpRoot, 'dangling-link')).toThrow(SecurityError);
+    expect(() => assertSafePath(tmpRoot, 'dangling-link/child.txt')).toThrow(SecurityError);
+
+    expect(expandTilde('~')).toBe(os.homedir());
+    expect(expandTilde('~/foo/bar')).toBe(path.join(os.homedir(), 'foo/bar'));
+    expect(expandTilde('~\\foo')).toBe(path.join(os.homedir(), 'foo'));
+    expect(expandTilde('/abs/path')).toBe('/abs/path');
+
+    process.env.GRIDSTONE_HOME = '~/custom-gs';
+    expect(getGridstoneHome()).toBe(path.join(os.homedir(), 'custom-gs'));
   });
 
   it('respects GRIDSTONE_HOME override', () => {
@@ -94,10 +122,13 @@ describe('security/redact', () => {
       'openai=sk-proj-abcdef1234567890',
       'google=AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz',
       'gh=ghp_1234567890abcdefghijklmnop',
+      'slack=xoxb-1234567890-abcdef123456',
+      `gitlab=${'glpat-'}1234567890abcdefghij`,
+      'env=ANTHROPIC_API_KEY=plain-env-secret-value',
       'aws=AKIAIOSFODNN7EXAMPLE',
       'auth=Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',
       'basic=Basic dXNlcjpwYXNzMTIzNDU=',
-      'pem=-----BEGIN PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END PRIVATE KEY-----',
+      'pem=-----BEGIN PRIVATE KEY-----\nMIIEowIBAAKCAQEA',
       `custom=${customSecret}`,
       'short=short',
     ].join('\n');
@@ -107,6 +138,9 @@ describe('security/redact', () => {
     expect(redacted).not.toContain('sk-proj-');
     expect(redacted).not.toContain('AIzaSy');
     expect(redacted).not.toContain('ghp_1234567890');
+    expect(redacted).not.toContain('xoxb-1234567890');
+    expect(redacted).not.toContain('glpat-1234567890');
+    expect(redacted).not.toContain('plain-env-secret-value');
     expect(redacted).not.toContain('AKIAIOSFODNN7EXAMPLE');
     expect(redacted).not.toContain('eyJhbGci');
     expect(redacted).not.toContain('dXNlcjpwYXNz');
@@ -115,14 +149,22 @@ describe('security/redact', () => {
     expect(redacted).toContain('Bearer [REDACTED]');
     expect(redacted).toContain('Basic [REDACTED]');
     expect(redacted).toContain('short=short');
+    expect(redacted).toContain('ANTHROPIC_API_KEY=[REDACTED]');
   });
 
-  it('redacts sensitive object keys while preserving numeric token counts', () => {
+  it('redacts sensitive object keys while preserving numeric counters, auth metadata, and Errors', () => {
     const circular: Record<string, unknown> = { ok: true };
     circular.self = circular;
 
+    const err = new Error('boom sk-ant-secret1234567890');
     const input = {
       apiKey: 'plain-value-here',
+      auth_method: 'oauth',
+      auth_state: 'authenticated',
+      auth_mode: 'browser',
+      token_count: 99,
+      output_token_limit: 4096,
+      err,
       nested: {
         password: 'hunter2password',
         authorization: 'Bearer abcdefghijkl',
@@ -136,6 +178,14 @@ describe('security/redact', () => {
 
     const result = redactObject(input);
     expect(result.apiKey).toBe('[REDACTED]');
+    expect(result.auth_method).toBe('oauth');
+    expect(result.auth_state).toBe('authenticated');
+    expect(result.auth_mode).toBe('browser');
+    expect(result.token_count).toBe(99);
+    expect(result.output_token_limit).toBe(4096);
+    expect((result.err as unknown as Record<string, unknown>).name).toBe('Error');
+    expect((result.err as unknown as Record<string, unknown>).message).toBe('boom [REDACTED]');
+    expect(typeof (result.err as unknown as Record<string, unknown>).stack).toBe('string');
     expect(result.nested.password).toBe('[REDACTED]');
     expect(result.nested.authorization).toBe('[REDACTED]');
     expect(result.nested.cookie).toBe('[REDACTED]');
@@ -143,6 +193,11 @@ describe('security/redact', () => {
     expect(result.nested.inputTokens).toBe(420);
     expect(result.nested.note).not.toContain('sk-ant-');
     expect((result.circular as Record<string, unknown>).self).toBe('[CIRCULAR]');
+
+    expect(redactPaths('/Users/alice/.local/bin/pi')).toBe('~/.local/bin/pi');
+    expect(redactPaths('err in /home/bob/repo/a.ts')).toBe('err in ~/repo/a.ts');
+    expect(redactPaths('C:\\Users\\Carol\\bin\\pi.exe')).toBe('~\\bin\\pi.exe');
+    expect(redactPaths('https://example.com/home/bob')).toBe('https://example.com/home/bob');
   });
 });
 
@@ -166,14 +221,19 @@ describe('security/tokens', () => {
 describe('security/loopback', () => {
   it('accepts strictly loopback hosts and rejects external/unsafe URLs', () => {
     expect(validateLoopbackHost('http://127.0.0.1:4370/api').hostname).toBe('127.0.0.1');
+    expect(validateLoopbackHost('http://127.0.0.2:4370/api').hostname).toBe('127.0.0.2');
     expect(validateLoopbackHost('http://[::1]:11434/').hostname).toBe('[::1]');
     expect(validateLoopbackHost('https://localhost:8443/v1').hostname).toBe('localhost');
+    expect(isLoopbackIp('::ffff:7f00:0001')).toBe(true);
+    expect(isLoopbackIp('0:0:0:0:0:ffff:7f00:0002')).toBe(true);
+    expect(isLoopbackIp('::ffff:0a00:0001')).toBe(false);
 
     expect(() => validateLoopbackHost('http://0.0.0.0:4370')).toThrow(SecurityError);
     expect(() => validateLoopbackHost('http://example.com')).toThrow(SecurityError);
     expect(() => validateLoopbackHost('http://169.254.169.254/latest')).toThrow(SecurityError);
     expect(() => validateLoopbackHost('ftp://127.0.0.1:21')).toThrow(SecurityError);
     expect(() => validateLoopbackHost('http://user:pass@127.0.0.1:4370')).toThrow(SecurityError);
+    expect(() => validateLoopbackHost('http://@127.0.0.1:4370')).toThrow(SecurityError);
   });
 
   it('validates DNS resolution for localhost', async () => {

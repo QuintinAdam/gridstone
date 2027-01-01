@@ -3,7 +3,7 @@ import { safeSpawn } from '../security/spawn.js';
 import type { NotificationHookConfig } from '../types/domain.js';
 
 const DEFAULT_HOOK_TIMEOUT_MS = 5000;
-const MAX_HOOK_TIMEOUT_MS = 5000;
+const MAX_HOOK_TIMEOUT_MS = 60_000;
 
 export interface NotificationPayload {
   event: string;
@@ -70,6 +70,10 @@ export class NotificationDispatcher {
   async dispatch(payload: NotificationPayload): Promise<DispatchResult> {
     const safePayload: NotificationPayload = {
       ...payload,
+      event: redactSecrets(payload.event),
+      runId: payload.runId !== undefined ? redactSecrets(payload.runId) : undefined,
+      repo: payload.repo !== undefined ? redactSecrets(payload.repo) : undefined,
+      status: payload.status !== undefined ? redactSecrets(payload.status) : undefined,
       title: redactSecrets(payload.title),
       body: redactSecrets(payload.body),
       ts: payload.ts ?? Date.now(),
@@ -95,10 +99,13 @@ export class NotificationDispatcher {
     // 2. Native desktop notification
     if (this.desktopEnabled) {
       try {
-        const sent = await this.sendDesktopNotification(safePayload);
-        result.desktopSent = sent;
+        const desktopRes = await this.sendDesktopNotification(safePayload);
+        result.desktopSent = desktopRes.sent;
+        if (!desktopRes.sent && desktopRes.error) {
+          result.errors.push(`desktop: ${desktopRes.error}`);
+        }
       } catch (err) {
-        result.errors.push(`desktop: ${(err as Error).message}`);
+        result.errors.push(`desktop: ${redactSecrets((err as Error).message)}`);
       }
     }
 
@@ -116,24 +123,31 @@ export class NotificationDispatcher {
             GRIDSTONE_RUN_ID: safePayload.runId ?? '',
             GRIDSTONE_REPO: safePayload.repo ?? '',
             GRIDSTONE_STATUS: safePayload.status ?? '',
+            GRIDSTONE_NOTIFICATION_TITLE: safePayload.title,
+            GRIDSTONE_NOTIFICATION_BODY: safePayload.body,
+            GRIDSTONE_NOTIFICATION_URGENCY: safePayload.urgency ?? 'normal',
           },
         });
         if (res.timedOut) {
           result.errors.push(`hook: timed out after ${timeoutMs}ms`);
         } else if (res.exitCode !== 0) {
-          result.errors.push(`hook: exited with code ${res.exitCode}: ${res.stderr.trim()}`);
+          result.errors.push(
+            `hook: exited with code ${res.exitCode}: ${redactSecrets(res.stderr.trim())}`,
+          );
         } else {
           result.hookSent = true;
         }
       } catch (err) {
-        result.errors.push(`hook: ${(err as Error).message}`);
+        result.errors.push(`hook: ${redactSecrets((err as Error).message)}`);
       }
     }
 
     return result;
   }
 
-  private async sendDesktopNotification(payload: NotificationPayload): Promise<boolean> {
+  private async sendDesktopNotification(
+    payload: NotificationPayload,
+  ): Promise<{ sent: boolean; error?: string }> {
     if (this.platform === 'darwin') {
       // Static AppleScript with zero interpolation of untrusted text.
       // Title & body are passed safely via argv.
@@ -145,7 +159,16 @@ export class NotificationDispatcher {
       const res = await safeSpawn('osascript', ['-e', script, '--', payload.body, payload.title], {
         timeoutMs: 5000,
       });
-      return res.exitCode === 0;
+      if (res.exitCode === 0) {
+        return { sent: true };
+      }
+      const stderr = redactSecrets(res.stderr.trim());
+      return {
+        sent: false,
+        error: res.timedOut
+          ? 'osascript timed out'
+          : `osascript exited with code ${res.exitCode}${stderr ? `: ${stderr}` : ''}`,
+      };
     }
 
     if (this.platform === 'linux') {
@@ -155,9 +178,18 @@ export class NotificationDispatcher {
         ['-u', urgency, '--', payload.title, payload.body],
         { timeoutMs: 5000 },
       );
-      return res.exitCode === 0;
+      if (res.exitCode === 0) {
+        return { sent: true };
+      }
+      const stderr = redactSecrets(res.stderr.trim());
+      return {
+        sent: false,
+        error: res.timedOut
+          ? 'notify-send timed out'
+          : `notify-send exited with code ${res.exitCode}${stderr ? `: ${stderr}` : ''}`,
+      };
     }
 
-    return false;
+    return { sent: false };
   }
 }

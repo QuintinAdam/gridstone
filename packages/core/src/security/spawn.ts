@@ -117,8 +117,10 @@ export function safeSpawn(
       cwd: options.cwd,
       env,
       shell: false,
+      detached: process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    child.stdin.on('error', () => {});
 
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
@@ -143,14 +145,31 @@ export function safeSpawn(
       }
     };
 
+    const killProcess = (sig: NodeJS.Signals) => {
+      const pid = child.pid;
+      if (process.platform !== 'win32' && pid) {
+        try {
+          process.kill(-pid, sig);
+          return;
+        } catch {
+          // Fall back to direct child kill when process group is unavailable.
+        }
+      }
+      try {
+        child.kill(sig);
+      } catch {
+        // Already exited.
+      }
+    };
+
     const terminate = () => {
-      if (child.exitCode !== null || child.killed) {
+      if (child.exitCode !== null || child.signalCode !== null) {
         return;
       }
-      child.kill('SIGTERM');
+      killProcess('SIGTERM');
       killHandle = setTimeout(() => {
-        if (child.exitCode === null) {
-          child.kill('SIGKILL');
+        if (child.exitCode === null && child.signalCode === null) {
+          killProcess('SIGKILL');
         }
       }, 1000);
       killHandle.unref();
@@ -221,9 +240,11 @@ export function safeSpawn(
       });
     });
 
-    if (options.input !== undefined) {
-      child.stdin.write(options.input);
+    if (!child.stdin.destroyed && child.stdin.writable) {
+      if (options.input !== undefined) {
+        child.stdin.write(options.input);
+      }
+      child.stdin.end();
     }
-    child.stdin.end();
   });
 }

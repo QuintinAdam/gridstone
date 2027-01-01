@@ -1,4 +1,5 @@
 import { type ChildProcess, type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import { sanitizeChildEnv } from '@gridstone/core';
 import { getAugmentedPath } from './binary.js';
 import { sanitizeIronmanEnv } from './ironman.js';
 
@@ -19,28 +20,32 @@ export const DEFAULT_CANCELLATION_TIMINGS: CancellationTimings = {
 export interface SafeSpawnOptions {
   readonly cwd?: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly envAllowlist?: readonly string[];
   readonly envOverrides?: Readonly<Record<string, string>>;
   readonly ironmanMode?: boolean;
 }
 
 export function buildChildEnv(options?: {
   env?: NodeJS.ProcessEnv;
+  envAllowlist?: readonly string[];
   envOverrides?: Readonly<Record<string, string>>;
   ironmanMode?: boolean;
 }): NodeJS.ProcessEnv {
-  const baseEnv: NodeJS.ProcessEnv = { ...(options?.env ?? process.env) };
-  baseEnv.PATH = getAugmentedPath(baseEnv.PATH);
+  const rawEnv: NodeJS.ProcessEnv = { ...(options?.env ?? process.env) };
+  rawEnv.PATH = getAugmentedPath(rawEnv.PATH);
   if (options?.envOverrides) {
     for (const [key, val] of Object.entries(options.envOverrides)) {
-      baseEnv[key] = val;
+      rawEnv[key] = val;
     }
   }
-  for (const key of Object.keys(baseEnv)) {
-    if (key.toUpperCase().startsWith('GRIDSTONE_')) {
-      delete baseEnv[key];
-    }
+  if (options?.ironmanMode) {
+    // Allowlist minimal runtime vars via core sanitizeChildEnv, then enforce Ironman secret/proxy stripping.
+    const overrideKeys = options.envOverrides ? Object.keys(options.envOverrides) : [];
+    const allowlist = [...(options.envAllowlist ?? []), ...overrideKeys];
+    return sanitizeIronmanEnv(sanitizeChildEnv(rawEnv, allowlist));
   }
-  return options?.ironmanMode ? sanitizeIronmanEnv(baseEnv) : baseEnv;
+  // Outside Ironman mode, preserve CLI auth/runtime env vars while reusing core's GRIDSTONE_* stripping.
+  return sanitizeChildEnv(rawEnv, Object.keys(rawEnv));
 }
 
 export function safeSpawn(
@@ -49,13 +54,15 @@ export function safeSpawn(
   options: SafeSpawnOptions = {},
 ): ChildProcessWithoutNullStreams {
   const env = buildChildEnv(options);
-  return spawn(command, [...argv], {
+  const child = spawn(command, [...argv], {
     cwd: options.cwd,
     env,
     shell: false,
-    detached: true,
+    detached: process.platform !== 'win32',
     stdio: ['pipe', 'pipe', 'pipe'],
   });
+  child.stdin.on('error', () => {});
+  return child;
 }
 
 function isProcessExited(child: ChildProcess): boolean {
@@ -157,6 +164,7 @@ export interface ExecCommandOptions extends SafeSpawnOptions {
   readonly timeoutMs?: number;
   readonly stdin?: string;
   readonly maxBufferBytes?: number;
+  readonly signal?: AbortSignal;
 }
 
 export interface ExecCommandResult {
@@ -213,19 +221,38 @@ export async function execCommand(
     stderrBytes += slice.length;
   });
 
-  if (options.stdin !== undefined) {
-    child.stdin.write(options.stdin);
+  if (!child.stdin.destroyed && child.stdin.writable) {
+    if (options.stdin !== undefined) {
+      child.stdin.write(options.stdin);
+    }
+    child.stdin.end();
   }
-  child.stdin.end();
 
   return await new Promise<ExecCommandResult>((resolve) => {
     let settled = false;
 
+    const killTimings = {
+      protocolWaitMs: 0,
+      sigintWaitMs: 250,
+      sigtermWaitMs: 250,
+      sigkillWaitMs: 250,
+    };
+
+    const onAbort = () => {
+      void cancelProcessGroup(child, { timings: killTimings });
+    };
+
+    if (options.signal) {
+      if (options.signal.aborted) {
+        onAbort();
+      } else {
+        options.signal.addEventListener('abort', onAbort, { once: true });
+      }
+    }
+
     const timer = setTimeout(() => {
       timedOut = true;
-      void cancelProcessGroup(child, {
-        timings: { protocolWaitMs: 0, sigintWaitMs: 250, sigtermWaitMs: 250, sigkillWaitMs: 250 },
-      });
+      void cancelProcessGroup(child, { timings: killTimings });
     }, timeoutMs);
     timer.unref?.();
 
@@ -233,6 +260,7 @@ export async function execCommand(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
       resolve({
         exitCode,
         signal,

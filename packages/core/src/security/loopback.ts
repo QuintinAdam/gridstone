@@ -3,13 +3,58 @@ import net from 'node:net';
 import { SecurityError } from './errors.js';
 
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
-const ALLOWED_LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', '::1', 'localhost']);
 
 function stripIpv6Brackets(hostname: string): string {
   if (hostname.startsWith('[') && hostname.endsWith(']')) {
     return hostname.slice(1, -1);
   }
   return hostname;
+}
+
+function expandIpv6Groups(address: string): number[] | null {
+  let working = address;
+  const lastColon = working.lastIndexOf(':');
+  if (lastColon !== -1 && working.includes('.')) {
+    const v4Part = working.slice(lastColon + 1);
+    if (net.isIP(v4Part) !== 4) {
+      return null;
+    }
+    const octets = v4Part.split('.').map((o) => Number.parseInt(o, 10));
+    const g6 = (((octets[0] ?? 0) << 8) | (octets[1] ?? 0)).toString(16);
+    const g7 = (((octets[2] ?? 0) << 8) | (octets[3] ?? 0)).toString(16);
+    working = `${working.slice(0, lastColon)}:${g6}:${g7}`;
+  }
+
+  const halves = working.split('::');
+  if (halves.length > 2) {
+    return null;
+  }
+
+  const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':').filter(Boolean) : [];
+  const missing = 8 - (left.length + right.length);
+  if ((halves.length === 1 && missing !== 0) || (halves.length === 2 && missing < 0)) {
+    return null;
+  }
+
+  const full =
+    halves.length === 2
+      ? [...left, ...Array<string>(missing).fill('0'), ...right]
+      : [...left, ...right];
+
+  if (full.length !== 8) {
+    return null;
+  }
+
+  const groups: number[] = [];
+  for (const part of full) {
+    const val = Number.parseInt(part, 16);
+    if (!Number.isFinite(val) || val < 0 || val > 0xffff) {
+      return null;
+    }
+    groups.push(val);
+  }
+  return groups;
 }
 
 export function isLoopbackIp(address: string): boolean {
@@ -19,20 +64,22 @@ export function isLoopbackIp(address: string): boolean {
     return normalized.startsWith('127.');
   }
   if (family === 6) {
-    if (normalized === '::1') {
+    const groups = expandIpv6Groups(normalized);
+    if (!groups) {
+      return false;
+    }
+    const prefixZero =
+      groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0;
+    if (!prefixZero) {
+      return false;
+    }
+    // ::1
+    if (groups[5] === 0 && groups[6] === 0 && groups[7] === 1) {
       return true;
     }
-    // Check IPv4-mapped loopback ::ffff:127.0.0.0/8
-    if (normalized.startsWith('::ffff:')) {
-      const v4Part = normalized.slice('::ffff:'.length);
-      if (net.isIP(v4Part) === 4 && v4Part.startsWith('127.')) {
-        return true;
-      }
-      // Hex form ::ffff:7f00:0001
-      const hexMatch = /^7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.exec(v4Part);
-      if (hexMatch) {
-        return true;
-      }
+    // IPv4-mapped loopback ::ffff:127.0.0.0/8 (dotted or hex form)
+    if (groups[5] === 0xffff && (groups[6] ?? 0) >> 8 === 0x7f) {
+      return true;
     }
   }
   return false;
@@ -40,9 +87,13 @@ export function isLoopbackIp(address: string): boolean {
 
 /**
  * Validates that `urlStr` uses `http:` or `https:` and targets strictly a
- * loopback host (`127.0.0.1`, `::1`, or `localhost`).
+ * loopback host (`127.0.0.0/8`, `::1`, IPv4-mapped loopback, or `localhost`).
  */
 export function validateLoopbackHost(urlStr: string): URL {
+  if (/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(urlStr)) {
+    throw new SecurityError('INVALID_LOOPBACK', 'Credentials are not allowed in loopback URLs');
+  }
+
   let parsed: URL;
   try {
     parsed = new URL(urlStr);
@@ -62,7 +113,7 @@ export function validateLoopbackHost(urlStr: string): URL {
   }
 
   const host = stripIpv6Brackets(parsed.hostname.toLowerCase());
-  if (!ALLOWED_LOOPBACK_HOSTNAMES.has(host)) {
+  if (host !== 'localhost' && !isLoopbackIp(host)) {
     throw new SecurityError(
       'INVALID_LOOPBACK',
       `Host is not an allowed loopback address: ${parsed.hostname}`,

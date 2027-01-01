@@ -23,6 +23,7 @@ import {
   previewText,
   safeSpawn,
 } from '../utils/spawn.js';
+import { assertSafeFlagValue } from './pi-base.js';
 
 export interface AgyAdapterOptions {
   readonly binaryPath?: string;
@@ -39,8 +40,8 @@ const AGY_CAPABILITIES: RuntimeCapabilities = {
   supportsThinkingStream: true,
   supportsSessionResume: true,
   supportsNativeFork: false,
-  supportsInteractivePermissions: true,
-  permissionTransport: 'acp_jsonrpc',
+  supportsInteractivePermissions: false,
+  permissionTransport: 'none',
   supportsMidTurnSteering: false,
   supportsNativeCostUsd: false,
   supportsNativeWorktree: false,
@@ -49,13 +50,14 @@ const AGY_CAPABILITIES: RuntimeCapabilities = {
 function mapAgyMode(mode: ApprovalMode): string {
   switch (mode) {
     case 'plan':
+    case 'ask':
       return 'plan';
     case 'accept_edits':
       return 'accept-edits';
     case 'yolo':
       return 'auto';
     default:
-      return 'accept-edits';
+      return 'plan';
   }
 }
 
@@ -72,10 +74,13 @@ export function buildAgyArgs(req: TurnRequest): string[] {
   ];
 
   if (req.resume && req.sessionId) {
-    args.push('--conversation', req.sessionId);
+    args.push('--conversation', assertSafeFlagValue('--conversation', req.sessionId));
   }
   if (req.model) {
-    args.push('--model', req.model);
+    args.push('--model', assertSafeFlagValue('--model', req.model));
+  }
+  if (req.timeoutMs && req.timeoutMs > 0) {
+    args.push('--print-timeout', `${Math.max(1, Math.ceil(req.timeoutMs / 1000))}s`);
   }
 
   return args;
@@ -84,10 +89,10 @@ export function buildAgyArgs(req: TurnRequest): string[] {
 export function buildAgyAcpArgs(options?: { model?: string; conversationId?: string }): string[] {
   const args = ['acp', '--stdio'];
   if (options?.model) {
-    args.push('--model', options.model);
+    args.push('--model', assertSafeFlagValue('--model', options.model));
   }
   if (options?.conversationId) {
-    args.push('--conversation', options.conversationId);
+    args.push('--conversation', assertSafeFlagValue('--conversation', options.conversationId));
   }
   return args;
 }
@@ -121,10 +126,7 @@ export class AgyAdapter implements RuntimeAdapter {
 
   async checkAuth(options?: { timeoutMs?: number; redact?: boolean }): Promise<AuthStatus> {
     const checkedAt = nowIso();
-    const timeoutMs = Math.min(
-      options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
-      DEFAULT_PROBE_TIMEOUT_MS,
-    );
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
     const redact = options?.redact ?? true;
     const binaryPath = this.resolve();
 
@@ -197,10 +199,7 @@ export class AgyAdapter implements RuntimeAdapter {
   async listModels(options?: { timeoutMs?: number }): Promise<readonly string[]> {
     const binaryPath = this.resolve();
     if (!binaryPath) return [];
-    const timeoutMs = Math.min(
-      options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
-      DEFAULT_PROBE_TIMEOUT_MS,
-    );
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
     const res = await execCommand(binaryPath, ['models'], { timeoutMs, env: this.env });
     if (res.exitCode !== 0 || res.timedOut) return [];
 
@@ -233,11 +232,30 @@ export class AgyAdapter implements RuntimeAdapter {
   async healthPing(options?: {
     mode?: 'control_plane' | 'minimal_inference';
     timeoutMs?: number;
+    redact?: boolean;
+    authStatus?: AuthStatus;
   }): Promise<HealthPingResult> {
     const mode = options?.mode ?? 'control_plane';
     const startedAt = Date.now();
     const checkedAt = nowIso();
-    const auth = await this.checkAuth({ timeoutMs: options?.timeoutMs });
+    const auth =
+      options?.authStatus ??
+      (await this.checkAuth({ timeoutMs: options?.timeoutMs, redact: options?.redact }));
+
+    if (mode === 'minimal_inference') {
+      return {
+        runtimeId: this.id,
+        mode,
+        ok: false,
+        latencyMs: Date.now() - startedAt,
+        version: auth.version,
+        warnings: auth.warnings,
+        errorCode: 'UNSUPPORTED',
+        errorMessage: 'minimal_inference ping is not implemented for agy.',
+        checkedAt,
+      };
+    }
+
     const availableModels =
       auth.state === 'authenticated'
         ? await this.listModels({ timeoutMs: options?.timeoutMs })
@@ -337,8 +355,9 @@ export class AgyAdapter implements RuntimeAdapter {
     let finalText = '';
     let turnCompleted = false;
     let cancelled = false;
+    let timedOut = false;
 
-    const emitComplete = (stopReason: 'completed' | 'cancelled' | 'error') => {
+    const emitComplete = (stopReason: 'completed' | 'cancelled' | 'timeout' | 'error') => {
       if (turnCompleted) return;
       turnCompleted = true;
       queue.push({
@@ -449,7 +468,17 @@ export class AgyAdapter implements RuntimeAdapter {
       stderrCollector.push(chunk);
     });
 
+    let timeoutTimer: NodeJS.Timeout | undefined;
+    if (req.timeoutMs && req.timeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        void cancelProcessGroup(child, { timings: this.cancelTimings });
+      }, req.timeoutMs);
+      timeoutTimer.unref?.();
+    }
+
     child.once('error', (err) => {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
       queue.push({
         type: 'error',
         timestamp: nowIso(),
@@ -462,6 +491,7 @@ export class AgyAdapter implements RuntimeAdapter {
     });
 
     child.once('close', (code) => {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
       for (const line of stdoutSplitter.flush()) {
         handleLine(line);
       }
@@ -469,6 +499,8 @@ export class AgyAdapter implements RuntimeAdapter {
       if (!turnCompleted) {
         if (cancelled) {
           emitComplete('cancelled');
+        } else if (timedOut) {
+          emitComplete('timeout');
         } else if (code === 0) {
           emitComplete('completed');
         } else {
@@ -486,7 +518,7 @@ export class AgyAdapter implements RuntimeAdapter {
       queue.close();
     });
 
-    if (child.stdin.writable) {
+    if (!child.stdin.destroyed && child.stdin.writable) {
       child.stdin.write(`${JSON.stringify({ type: 'user', text: req.prompt })}\n`);
     }
 
@@ -494,7 +526,7 @@ export class AgyAdapter implements RuntimeAdapter {
       turnId: req.turnId,
       events: queue,
       async respondToPermission(_decision: PermissionDecision): Promise<void> {
-        if (!child.stdin.writable) return;
+        if (child.stdin.destroyed || !child.stdin.writable) return;
         child.stdin.write(`${JSON.stringify({ type: 'permission_response', ..._decision })}\n`);
       },
       cancel: async (): Promise<void> => {

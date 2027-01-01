@@ -65,6 +65,9 @@ export interface StackProfile {
   toolchains: Record<string, string>;
   hasMakefile: boolean;
   makefileTargets: string[];
+  hasJustfile?: boolean;
+  justfileTargets?: string[];
+  monorepo?: string[];
   binHelpers: string[];
   safetyRules: string[];
   detectedAt: number;

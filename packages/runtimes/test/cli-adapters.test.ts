@@ -56,10 +56,17 @@ describe('CLI adapter arg builders', () => {
   });
 
   it('builds agy headless and ACP args', () => {
-    const args = buildAgyArgs(baseReq({ approvalMode: 'plan', resume: true, sessionId: 'c1' }));
+    const args = buildAgyArgs(
+      baseReq({ approvalMode: 'plan', resume: true, sessionId: 'c1', timeoutMs: 12_500 }),
+    );
     expect(args).toContain('--no-server');
     expect(args).toContain('plan');
     expect(args).toContain('--conversation');
+    expect(args).toContain('--print-timeout');
+    expect(args).toContain('13s');
+
+    const askArgs = buildAgyArgs(baseReq({ approvalMode: 'ask' }));
+    expect(askArgs[askArgs.indexOf('--mode') + 1]).toBe('plan');
     expect(buildAgyAcpArgs({ model: 'agy-pro' })).toEqual(['acp', '--stdio', '--model', 'agy-pro']);
   });
 
@@ -70,18 +77,38 @@ describe('CLI adapter arg builders', () => {
     expect(piArgs).toContain('--offline');
     expect(piArgs).toContain('--fork');
     expect(piArgs.slice(-2)).toEqual(['--', '--dangerous-flag']);
+    expect(() => buildPiArgs(baseReq({ model: '--evil' }))).toThrow();
 
     const ompArgs = buildOmpArgs(
-      baseReq({ prompt: '-x', resume: true, sessionId: 'omp-42', approvalMode: 'accept_edits' }),
+      baseReq({
+        prompt: '-x',
+        resume: true,
+        sessionId: 'omp-42',
+        approvalMode: 'accept_edits',
+        maxBudgetUsd: 2.5,
+      }),
     );
     expect(ompArgs).toContain('--no-pty');
+    expect(ompArgs).toContain('--approval-mode=write');
+    expect(ompArgs).toContain('--max-cost=2.5');
+    expect(ompArgs.some((a) => a.startsWith('--max-budget-usd'))).toBe(false);
+    expect(ompArgs).not.toContain('--fork');
     expect(ompArgs).toContain('--restore=omp-42');
     expect(ompArgs.slice(-2)).toEqual(['--', '-x']);
+
+    const ompPlanArgs = buildOmpArgs(baseReq({ approvalMode: 'plan' }));
+    expect(ompPlanArgs).toContain('--approval-mode=always-ask');
+    expect(ompPlanArgs.some((a) => a.startsWith('--append-system-prompt='))).toBe(true);
+    const ompForkArgs = buildOmpArgs(baseReq({ forkFromSessionId: 'src-1' }));
+    expect(ompForkArgs).toContain('--restore=src-1');
+    expect(ompForkArgs).not.toContain('--fork');
   });
 
   it('builds codex exec/resume and gemini approval-mode args', () => {
     const codexResume = buildCodexArgs(baseReq({ resume: true, sessionId: 'th-1' }));
     expect(codexResume.slice(0, 4)).toEqual(['exec', 'resume', 'th-1', '--json']);
+    expect(codexResume).toContain('--sandbox');
+    expect(codexResume).toContain('read-only');
 
     const gemArgs = buildGeminiArgs(baseReq({ approvalMode: 'accept_edits' }));
     expect(gemArgs).toContain('--approval-mode');
@@ -171,6 +198,17 @@ describe('OmpAdapter end-to-end fixture', () => {
     if (complete?.type === 'turn_complete') {
       expect(complete.stopReason).toBe('budget_exceeded');
     }
+
+    // Even when agent_end fires before exit code 3, exit code 3 wins in print mode
+    const adapterWithAgentEnd = new OmpAdapter({
+      binaryPath: fixture('mock-omp.mjs'),
+      env: { ...process.env, MOCK_OMP_EMIT_AGENT_END: '1' },
+    });
+    const h2 = await adapterWithAgentEnd.startTurn(baseReq({ approvalMode: 'accept_edits' }));
+    const e2: NormalizedAgentEvent[] = [];
+    for await (const evt of h2.events) e2.push(evt);
+    expect(e2.some((e) => e.type === 'error' && e.code === 'BUDGET_EXCEEDED')).toBe(true);
+    expect(e2.at(-1)).toMatchObject({ type: 'turn_complete', stopReason: 'budget_exceeded' });
   });
 });
 
@@ -178,12 +216,20 @@ describe('PiAdapter end-to-end fixture', () => {
   it('sanitizes env and passes --offline in Ironman mode', async () => {
     const adapter = new PiAdapter({
       binaryPath: fixture('mock-pi.mjs'),
-      env: { ...process.env, HTTPS_PROXY: 'http://bad-proxy:9999' },
+      env: {
+        ...process.env,
+        HTTPS_PROXY: 'http://bad-proxy:9999',
+        MOCK_PI_AUTH_PROVIDER: 'openai',
+      },
     });
 
     const auth = await adapter.checkAuth({ redact: true });
     expect(auth.state).toBe('authenticated');
     expect(auth.accountLabel).toBe('[redacted]');
+    expect(await adapter.listModels()).toEqual([
+      'anthropic/claude-sonnet-4-6',
+      'ollama/qwen2.5-coder',
+    ]);
 
     const handle = await adapter.startTurn(
       baseReq({
@@ -258,6 +304,28 @@ describe('GeminiAdapter end-to-end fixture', () => {
     expect(events.some((e) => e.type === 'error' && e.code === 'AUTH_REQUIRED')).toBe(true);
     expect(handle.warnings.some((w) => w.includes('settings.json'))).toBe(true);
   });
+
+  it('reports non-interactive capabilities and detects expired/malformed oauth_creds.json', async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-gemini-exp-'));
+    try {
+      const credsPath = path.join(tmpHome, '.gemini', 'oauth_creds.json');
+      fs.mkdirSync(path.dirname(credsPath), { recursive: true });
+      fs.writeFileSync(credsPath, JSON.stringify({ expiry_date: Date.now() - 60_000 }));
+      const adapter = new GeminiAdapter({
+        binaryPath: fixture('mock-gemini.mjs'),
+        homeDir: tmpHome,
+        env: { PATH: process.env.PATH },
+      });
+      expect(adapter.capabilities.supportsInteractivePermissions).toBe(false);
+      expect(adapter.capabilities.permissionTransport).toBe('flags_only');
+      expect((await adapter.checkAuth()).state).toBe('expired');
+
+      fs.writeFileSync(credsPath, '{not json');
+      expect((await adapter.checkAuth()).state).toBe('misconfigured');
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('CodexAdapter and AgyAdapter end-to-end fixtures', () => {
@@ -284,6 +352,8 @@ describe('CodexAdapter and AgyAdapter end-to-end fixtures', () => {
 
   it('streams Agy NDJSON events, probes auth/models, and marks usage as quota', async () => {
     const adapter = new AgyAdapter({ binaryPath: fixture('mock-agy.mjs') });
+    expect(adapter.capabilities.supportsInteractivePermissions).toBe(false);
+    expect(adapter.capabilities.permissionTransport).toBe('none');
     const auth = await adapter.checkAuth({ redact: true });
     expect(auth.state).toBe('authenticated');
     expect(auth.accountLabel).toBe('[redacted]');

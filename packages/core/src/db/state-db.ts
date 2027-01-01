@@ -190,11 +190,19 @@ export class StateDb {
     }
 
     this.db = new DatabaseSync(dbPath);
+    if (dbPath !== ':memory:') {
+      try {
+        fs.chmodSync(dbPath, 0o600);
+      } catch {
+        // Best-effort permission hardening.
+      }
+    }
     this.db.exec(`
+      PRAGMA busy_timeout = 5000;
+      PRAGMA auto_vacuum = INCREMENTAL;
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
       PRAGMA foreign_keys = ON;
-      PRAGMA busy_timeout = 5000;
       PRAGMA temp_store = MEMORY;
       PRAGMA cache_size = -16000;
     `);
@@ -242,8 +250,12 @@ export class StateDb {
         return result;
       } catch (err) {
         this.txDepth -= 1;
-        this.db.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
-        this.db.exec(`RELEASE SAVEPOINT ${savepoint}`);
+        try {
+          this.db.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+          this.db.exec(`RELEASE SAVEPOINT ${savepoint}`);
+        } catch {
+          // Never mask the original error.
+        }
         throw err;
       }
     }
@@ -257,7 +269,11 @@ export class StateDb {
       return result;
     } catch (err) {
       this.txDepth = 0;
-      this.db.exec('ROLLBACK');
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // Never mask the original error.
+      }
       throw err;
     }
   }
@@ -281,6 +297,8 @@ export class StateDb {
     const now = Date.now();
     const createdAt = input.createdAt ?? now;
     const updatedAt = input.updatedAt ?? now;
+    const hasTrustedLocalHash = input.trustedLocalHash !== undefined ? 1 : 0;
+    const hasTrustedAt = input.trustedAt !== undefined ? 1 : 0;
     this.db
       .prepare(
         `INSERT INTO repos (
@@ -293,8 +311,8 @@ export class StateDb {
           default_branch = excluded.default_branch,
           stack_json = excluded.stack_json,
           config_override_json = excluded.config_override_json,
-          trusted_local_hash = COALESCE(excluded.trusted_local_hash, repos.trusted_local_hash),
-          trusted_at = COALESCE(excluded.trusted_at, repos.trusted_at),
+          trusted_local_hash = CASE WHEN ? = 1 THEN excluded.trusted_local_hash ELSE repos.trusted_local_hash END,
+          trusted_at = CASE WHEN ? = 1 THEN excluded.trusted_at ELSE repos.trusted_at END,
           archived = excluded.archived,
           updated_at = excluded.updated_at`,
       )
@@ -310,6 +328,8 @@ export class StateDb {
         input.archived ? 1 : 0,
         createdAt,
         updatedAt,
+        hasTrustedLocalHash,
+        hasTrustedAt,
       );
     return this.getRepo(input.id)!;
   }
@@ -930,6 +950,9 @@ export class StateDb {
    * Returns the assigned `seq` if flushed immediately, otherwise `null`.
    */
   appendEvent(input: AppendEventInput, options: AppendEventOptions = {}): number | null {
+    if (this.closed) {
+      return null;
+    }
     const entry = {
       runId: input.runId ?? null,
       stageId: input.stageId ?? null,
@@ -955,7 +978,11 @@ export class StateDb {
     if (!this.flushTimer) {
       this.flushTimer = setTimeout(() => {
         this.flushTimer = null;
-        this.flushEvents();
+        try {
+          this.flushEvents();
+        } catch {
+          // Never crash the host process from a background timer flush.
+        }
       }, EVENT_FLUSH_INTERVAL_MS);
       this.flushTimer.unref();
     }
@@ -968,36 +995,77 @@ export class StateDb {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
-    if (this.pendingEvents.length === 0) {
+    if (this.closed || this.pendingEvents.length === 0) {
       return [];
     }
 
-    const batch = this.pendingEvents;
-    this.pendingEvents = [];
+    const batchCount = this.pendingEvents.length;
+    const batch = this.pendingEvents.slice(0, batchCount);
+    let flushed: EventRecord[];
 
-    const flushed = this.transaction(() => {
-      const records: EventRecord[] = [];
-      for (const item of batch) {
-        const res = this.insertEventStmt.run(
-          item.runId,
-          item.stageId,
-          item.kind,
-          item.level,
-          item.payloadJson,
-          item.ts,
-        );
-        records.push({
-          seq: Number(res.lastInsertRowid),
-          runId: item.runId,
-          stageId: item.stageId,
-          kind: item.kind,
-          level: item.level,
-          payload: item.payload,
-          ts: item.ts,
-        });
+    try {
+      flushed = this.transaction(() => {
+        const records: EventRecord[] = [];
+        for (const item of batch) {
+          const res = this.insertEventStmt.run(
+            item.runId,
+            item.stageId,
+            item.kind,
+            item.level,
+            item.payloadJson,
+            item.ts,
+          );
+          records.push({
+            seq: Number(res.lastInsertRowid),
+            runId: item.runId,
+            stageId: item.stageId,
+            kind: item.kind,
+            level: item.level,
+            payload: item.payload,
+            ts: item.ts,
+          });
+        }
+        return records;
+      });
+      this.pendingEvents.splice(0, batchCount);
+    } catch (err) {
+      if (!/FOREIGN KEY constraint failed/i.test(String((err as Error)?.message ?? err))) {
+        throw err;
       }
-      return records;
-    });
+      // Isolate bad foreign-key rows so valid events in the batch still commit.
+      flushed = this.transaction(() => {
+        const records: EventRecord[] = [];
+        for (const item of batch) {
+          try {
+            const res = this.insertEventStmt.run(
+              item.runId,
+              item.stageId,
+              item.kind,
+              item.level,
+              item.payloadJson,
+              item.ts,
+            );
+            records.push({
+              seq: Number(res.lastInsertRowid),
+              runId: item.runId,
+              stageId: item.stageId,
+              kind: item.kind,
+              level: item.level,
+              payload: item.payload,
+              ts: item.ts,
+            });
+          } catch (rowErr) {
+            if (
+              !/FOREIGN KEY constraint failed/i.test(String((rowErr as Error)?.message ?? rowErr))
+            ) {
+              throw rowErr;
+            }
+          }
+        }
+        return records;
+      });
+      this.pendingEvents.splice(0, batchCount);
+    }
 
     if (flushed.length > 0 && this.flushListeners.size > 0) {
       for (const listener of this.flushListeners) {
@@ -1279,7 +1347,7 @@ export class StateDb {
       this.db
         .prepare(
           `UPDATE runs
-           SET total_cost_usd = total_cost_usd + ?,
+           SET total_cost_usd = ROUND(total_cost_usd + ?, 8),
                total_input_tokens = total_input_tokens + ?,
                total_output_tokens = total_output_tokens + ?,
                updated_at = ?
@@ -1289,7 +1357,7 @@ export class StateDb {
 
       if (input.stageId) {
         this.db
-          .prepare('UPDATE stages SET cost_usd = cost_usd + ? WHERE id = ?')
+          .prepare('UPDATE stages SET cost_usd = ROUND(cost_usd + ?, 8) WHERE id = ?')
           .run(input.costUsd, input.stageId);
       }
 

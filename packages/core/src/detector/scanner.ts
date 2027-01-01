@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { expandTilde } from '../security/paths.js';
 
 const IGNORED_DIRS = new Set([
   'node_modules',
@@ -30,6 +31,46 @@ export interface ScanWorkspaceOptions {
   maxRepos?: number;
 }
 
+function resolveCommonGitDir(gitDir: string): string {
+  try {
+    const commonDirFile = path.join(gitDir, 'commondir');
+    if (fs.existsSync(commonDirFile)) {
+      const rel = fs.readFileSync(commonDirFile, 'utf8').trim();
+      if (rel) {
+        return path.resolve(gitDir, rel);
+      }
+    }
+  } catch {
+    // Fall back to gitDir.
+  }
+  return gitDir;
+}
+
+function readBranchFromPackedRefs(commonDir: string): string | null {
+  try {
+    const packedPath = path.join(commonDir, 'packed-refs');
+    if (!fs.existsSync(packedPath)) {
+      return null;
+    }
+    const content = fs.readFileSync(packedPath, 'utf8');
+    if (/^[0-9a-f]+\s+refs\/remotes\/origin\/main$/m.test(content)) {
+      return 'main';
+    }
+    if (/^[0-9a-f]+\s+refs\/remotes\/origin\/master$/m.test(content)) {
+      return 'master';
+    }
+    if (/^[0-9a-f]+\s+refs\/heads\/main$/m.test(content)) {
+      return 'main';
+    }
+    if (/^[0-9a-f]+\s+refs\/heads\/master$/m.test(content)) {
+      return 'master';
+    }
+  } catch {
+    // Ignore unreadable packed-refs.
+  }
+  return null;
+}
+
 function readBranchQuick(gitPath: string, isWorktree: boolean): string {
   try {
     let gitDir = gitPath;
@@ -40,12 +81,15 @@ function readBranchQuick(gitPath: string, isWorktree: boolean): string {
         gitDir = path.resolve(path.dirname(gitPath), m[1].trim());
       }
     }
-    const originHeadPath = path.join(gitDir, 'refs', 'remotes', 'origin', 'HEAD');
-    if (fs.existsSync(originHeadPath)) {
-      const ref = fs.readFileSync(originHeadPath, 'utf8');
-      const m = /ref:\s*refs\/remotes\/origin\/(\S+)/.exec(ref);
-      if (m?.[1]) {
-        return m[1];
+    const commonDir = resolveCommonGitDir(gitDir);
+    for (const baseDir of commonDir === gitDir ? [gitDir] : [gitDir, commonDir]) {
+      const originHeadPath = path.join(baseDir, 'refs', 'remotes', 'origin', 'HEAD');
+      if (fs.existsSync(originHeadPath)) {
+        const ref = fs.readFileSync(originHeadPath, 'utf8');
+        const m = /ref:\s*refs\/remotes\/origin\/(\S+)/.exec(ref);
+        if (m?.[1]) {
+          return m[1];
+        }
       }
     }
     const headPath = path.join(gitDir, 'HEAD');
@@ -55,6 +99,10 @@ function readBranchQuick(gitPath: string, isWorktree: boolean): string {
       if (m?.[1]) {
         return m[1];
       }
+    }
+    const packedBranch = readBranchFromPackedRefs(commonDir);
+    if (packedBranch) {
+      return packedBranch;
     }
   } catch {
     // Fall back to main.
@@ -77,7 +125,7 @@ export function scanWorkspace(
 
   let rootReal: string;
   try {
-    rootReal = fs.realpathSync(parentDir);
+    rootReal = fs.realpathSync(expandTilde(parentDir));
   } catch {
     return [];
   }
@@ -133,17 +181,27 @@ export function scanWorkspace(
       if (repos.length >= maxRepos) {
         return;
       }
-      if (!entry.isDirectory()) {
-        continue;
-      }
       if (IGNORED_DIRS.has(entry.name)) {
         continue;
       }
-      walk(path.join(realDir, entry.name), depth + 1);
+      const fullPath = path.join(realDir, entry.name);
+      if (!entry.isDirectory()) {
+        if (!entry.isSymbolicLink()) {
+          continue;
+        }
+        try {
+          if (!fs.statSync(fullPath).isDirectory()) {
+            continue;
+          }
+        } catch {
+          continue;
+        }
+      }
+      walk(fullPath, depth + 1);
     }
   };
 
   walk(rootReal, 0);
-  repos.sort((a, b) => a.name.localeCompare(b.name));
+  repos.sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
   return repos;
 }

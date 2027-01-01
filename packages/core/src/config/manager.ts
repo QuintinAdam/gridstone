@@ -1,7 +1,8 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { SecurityError } from '../security/errors.js';
-import { assertSafePath, getGridstoneHome } from '../security/paths.js';
+import { assertSafePath, expandTilde, getGridstoneHome } from '../security/paths.js';
 import type {
   GlobalRepoEntry,
   GlobalReposConfig,
@@ -106,11 +107,46 @@ export function createDefaultSettings(): GridstoneSettings {
 function writeJsonAtomic(filePath: string, data: unknown): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  const tmpPath = `${filePath}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
   const content = `${JSON.stringify(data, null, 2)}\n`;
-  fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmpPath, filePath);
-  fs.chmodSync(filePath, 0o600);
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(tmpPath, 'w', 0o600);
+    fs.writeFileSync(fd, content, { encoding: 'utf8' });
+    try {
+      fs.fsyncSync(fd);
+    } catch {
+      // Best-effort fsync (some filesystems do not support it).
+    }
+    fs.closeSync(fd);
+    fd = undefined;
+    fs.renameSync(tmpPath, filePath);
+    fs.chmodSync(filePath, 0o600);
+    try {
+      const dirFd = fs.openSync(dir, 'r');
+      try {
+        fs.fsyncSync(dirFd);
+      } finally {
+        fs.closeSync(dirFd);
+      }
+    } catch {
+      // Best-effort directory fsync.
+    }
+  } catch (err) {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error on cleanup path.
+      }
+    }
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup error if temp file was never created or already renamed.
+    }
+    throw err;
+  }
 }
 
 function readJsonBounded(filePath: string, maxBytes: number): unknown {
@@ -119,14 +155,34 @@ function readJsonBounded(filePath: string, maxBytes: number): unknown {
     throw new SecurityError('FILE_TOO_LARGE', `Config file exceeds ${maxBytes} bytes: ${filePath}`);
   }
   const raw = fs.readFileSync(filePath, 'utf8');
-  return JSON.parse(raw) as unknown;
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch (err) {
+    throw new Error(`Failed to parse JSON in ${filePath}: ${(err as Error).message}`, {
+      cause: err,
+    });
+  }
+}
+
+function parseWithContext<T>(
+  filePath: string,
+  schema: { parse: (val: unknown) => T },
+  value: unknown,
+): T {
+  try {
+    return schema.parse(value);
+  } catch (err) {
+    throw new Error(`Invalid config in ${filePath}: ${(err as Error).message}`, { cause: err });
+  }
 }
 
 export class ConfigManager {
   readonly homeDir: string;
 
   constructor(options: { homeDir?: string } = {}) {
-    this.homeDir = options.homeDir ? path.resolve(options.homeDir) : getGridstoneHome();
+    this.homeDir = options.homeDir
+      ? path.resolve(expandTilde(options.homeDir))
+      : getGridstoneHome();
   }
 
   get reposConfigPath(): string {
@@ -142,7 +198,11 @@ export class ConfigManager {
       return createDefaultGlobalReposConfig(this.homeDir);
     }
     const parsed = readJsonBounded(this.reposConfigPath, MAX_LOCAL_CONFIG_BYTES);
-    return GlobalReposConfigSchema.parse(parsed) as GlobalReposConfig;
+    return parseWithContext(
+      this.reposConfigPath,
+      GlobalReposConfigSchema,
+      parsed,
+    ) as GlobalReposConfig;
   }
 
   writeReposConfig(config: GlobalReposConfig): GlobalReposConfig {
@@ -156,7 +216,11 @@ export class ConfigManager {
       return createDefaultSettings();
     }
     const parsed = readJsonBounded(this.settingsPath, MAX_LOCAL_CONFIG_BYTES);
-    return GridstoneSettingsSchema.parse(parsed) as GridstoneSettings;
+    return parseWithContext(
+      this.settingsPath,
+      GridstoneSettingsSchema,
+      parsed,
+    ) as GridstoneSettings;
   }
 
   writeSettings(settings: GridstoneSettings): GridstoneSettings {
@@ -166,13 +230,14 @@ export class ConfigManager {
   }
 
   loadRepoLocalConfig(repoPath: string): LoadedRepoLocalConfig | null {
-    const candidate = path.join(repoPath, '.gridstone.json');
+    const expandedRepoPath = expandTilde(repoPath);
+    const candidate = path.join(expandedRepoPath, '.gridstone.json');
     if (!fs.existsSync(candidate)) {
       return null;
     }
-    const safePath = assertSafePath(repoPath, '.gridstone.json');
+    const safePath = assertSafePath(expandedRepoPath, '.gridstone.json');
     const parsed = readJsonBounded(safePath, MAX_LOCAL_CONFIG_BYTES);
-    const config = RepoLocalConfigSchema.parse(parsed) as RepoLocalConfig;
+    const config = parseWithContext(safePath, RepoLocalConfigSchema, parsed) as RepoLocalConfig;
     return { path: safePath, config };
   }
 
@@ -185,13 +250,14 @@ export class ConfigManager {
     repoPath: string,
     options: ResolveRepoConfigOptions = {},
   ): EffectiveRepoConfig {
+    const expandedRepoPath = expandTilde(repoPath);
     const builtinDefaults = createDefaultGlobalReposConfig(this.homeDir).defaults;
     const defaults = {
       ...builtinDefaults,
       ...(options.defaults ?? {}),
     };
 
-    const loadedLocal = this.loadRepoLocalConfig(repoPath);
+    const loadedLocal = this.loadRepoLocalConfig(expandedRepoPath);
     const trustedLocalHash = options.trustedLocalHash ?? null;
 
     let safeLocal: RepoLocalConfig = {};
@@ -205,7 +271,11 @@ export class ConfigManager {
     };
 
     if (loadedLocal) {
-      const partition = partitionLocalConfig(loadedLocal.config, trustedLocalHash);
+      const partition = partitionLocalConfig(
+        loadedLocal.config,
+        trustedLocalHash,
+        expandedRepoPath,
+      );
       safeLocal = partition.safeConfig;
       trustStatus = {
         hasLocalConfig: true,
@@ -229,7 +299,7 @@ export class ConfigManager {
       ...(override?.commands ?? {}),
     };
 
-    const displayName = entry?.name ?? safeLocal.displayName ?? path.basename(repoPath);
+    const displayName = entry?.name ?? safeLocal.displayName ?? path.basename(expandedRepoPath);
     const defaultBranch =
       entry?.defaultBranch ?? safeLocal.defaultBranch ?? stack?.defaultBranch ?? 'main';
 
@@ -250,7 +320,7 @@ export class ConfigManager {
     const skillDirs = safeLocal.skillDirs ?? ['.agents/skills', '.claude/skills'];
 
     return {
-      repoPath,
+      repoPath: expandedRepoPath,
       displayName,
       defaultBranch,
       runtime,

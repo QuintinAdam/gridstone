@@ -296,6 +296,16 @@ export class MockRuntimeAdapter implements RuntimeAdapter {
                 tool.input,
                 'medium',
               );
+              if (cancelled) {
+                queue.push({
+                  type: 'turn_complete',
+                  timestamp: nowIso(),
+                  sessionId,
+                  stopReason: 'cancelled',
+                  durationMs: Date.now() - startedAt,
+                });
+                return;
+              }
               if (dec.decision === 'deny') {
                 queue.push({
                   type: 'tool_end',

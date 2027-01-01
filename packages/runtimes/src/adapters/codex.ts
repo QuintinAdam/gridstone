@@ -22,6 +22,7 @@ import {
   previewText,
   safeSpawn,
 } from '../utils/spawn.js';
+import { assertSafeFlagValue } from './pi-base.js';
 
 export interface CodexAdapterOptions {
   readonly binaryPath?: string;
@@ -51,16 +52,16 @@ export function buildCodexArgs(req: TurnRequest): string[] {
   const args: string[] = ['exec'];
 
   if (req.resume && req.sessionId) {
-    args.push('resume', req.sessionId);
+    args.push('resume', assertSafeFlagValue('resume', req.sessionId));
   }
 
   args.push('--json');
 
   if (req.model) {
-    args.push('--model', req.model);
+    args.push('--model', assertSafeFlagValue('--model', req.model));
   }
 
-  if (req.approvalMode === 'plan') {
+  if (req.approvalMode === 'plan' || req.approvalMode === 'ask') {
     args.push('--sandbox', 'read-only');
   } else if (req.approvalMode === 'yolo') {
     args.push('--dangerously-bypass-approvals-and-sandbox');
@@ -101,10 +102,7 @@ export class CodexAdapter implements RuntimeAdapter {
 
   async checkAuth(options?: { timeoutMs?: number; redact?: boolean }): Promise<AuthStatus> {
     const checkedAt = nowIso();
-    const timeoutMs = Math.min(
-      options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
-      DEFAULT_PROBE_TIMEOUT_MS,
-    );
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
     const redact = options?.redact ?? true;
     const binaryPath = this.resolve();
 
@@ -185,11 +183,30 @@ export class CodexAdapter implements RuntimeAdapter {
   async healthPing(options?: {
     mode?: 'control_plane' | 'minimal_inference';
     timeoutMs?: number;
+    redact?: boolean;
+    authStatus?: AuthStatus;
   }): Promise<HealthPingResult> {
     const mode = options?.mode ?? 'control_plane';
     const startedAt = Date.now();
     const checkedAt = nowIso();
-    const auth = await this.checkAuth({ timeoutMs: options?.timeoutMs });
+    const auth =
+      options?.authStatus ??
+      (await this.checkAuth({ timeoutMs: options?.timeoutMs, redact: options?.redact }));
+
+    if (mode === 'minimal_inference') {
+      return {
+        runtimeId: this.id,
+        mode,
+        ok: false,
+        latencyMs: Date.now() - startedAt,
+        version: auth.version,
+        warnings: auth.warnings,
+        errorCode: 'UNSUPPORTED',
+        errorMessage: 'minimal_inference ping is not implemented for codex.',
+        checkedAt,
+      };
+    }
+
     const availableModels = await this.listModels({ timeoutMs: options?.timeoutMs });
 
     const errorCode =

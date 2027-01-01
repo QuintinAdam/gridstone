@@ -262,6 +262,71 @@ describe('OllamaAdapter', () => {
     await expect(adapter.listModels()).resolves.toEqual([]);
     expect(targetHit).toBe(false);
   });
+
+  it('rejects dangling symlinks, oversized read_file, and network commands in Ironman mode', async () => {
+    const worktree = makeTempDir();
+    fs.symlinkSync(path.join(worktree, 'missing'), path.join(worktree, 'dangling'));
+    fs.writeFileSync(path.join(worktree, 'huge.txt'), 'a'.repeat(1024 * 1024 + 10));
+
+    let chatCallCount = 0;
+    const baseUrl = await startServer((req, res) => {
+      if (req.url === '/api/chat' && req.method === 'POST') {
+        chatCallCount++;
+        res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+        if (chatCallCount === 1) {
+          res.write(
+            `${JSON.stringify({
+              message: {
+                role: 'assistant',
+                content: '',
+                tool_calls: [
+                  {
+                    function: { name: 'write_file', arguments: { path: 'dangling', content: 'x' } },
+                  },
+                  { function: { name: 'read_file', arguments: { path: 'huge.txt' } } },
+                  {
+                    function: {
+                      name: 'run_command',
+                      arguments: { command: 'curl', args: ['https://example.com'] },
+                    },
+                  },
+                ],
+              },
+              done: false,
+            })}\n`,
+          );
+          res.end(`${JSON.stringify({ done: true, prompt_eval_count: 1, eval_count: 1 })}\n`);
+        } else {
+          res.end(
+            `${JSON.stringify({
+              message: { role: 'assistant', content: 'done' },
+              done: true,
+              prompt_eval_count: 1,
+              eval_count: 1,
+            })}\n`,
+          );
+        }
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const adapter = new OllamaAdapter({ baseUrl });
+    const handle = await adapter.startTurn(baseReq(worktree, { approvalMode: 'yolo' }));
+    const toolEnds: Array<Extract<NormalizedAgentEvent, { type: 'tool_end' }>> = [];
+    for await (const evt of handle.events) {
+      if (evt.type === 'tool_end') toolEnds.push(evt);
+    }
+    expect(toolEnds).toHaveLength(3);
+    expect(toolEnds.every((t) => t.isError)).toBe(true);
+    expect(toolEnds[0]?.outputPreview).toMatch(/dangling/i);
+    expect(toolEnds[1]?.outputPreview).toMatch(/limit/i);
+    expect(toolEnds[2]?.outputPreview).toMatch(/Ironman Mode/i);
+
+    const blockedAdapter = new OllamaAdapter({ baseUrl: 'http://remote.example.com:11434' });
+    await expect(blockedAdapter.listModels()).resolves.toEqual([]);
+  });
 });
 
 describe('LocalOpenAiAdapter', () => {
@@ -349,5 +414,41 @@ describe('LocalOpenAiAdapter', () => {
     expect(targetHit).toBe(false);
     await expect(adapter.listModels()).resolves.toEqual([]);
     expect(targetHit).toBe(false);
+  });
+
+  it('strips trailing /v1, handles non-JSON HTTP 200 and SSE error payloads, and includes URL on fetch failure', async () => {
+    const baseUrl = await startServer((req, res) => {
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('<html>not json</html>');
+        return;
+      }
+      if (req.url === '/v1/chat/completions' && req.method === 'POST') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write(`data: ${JSON.stringify({ error: { message: 'model crashed' } })}\n\n`);
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const adapter = new LocalOpenAiAdapter({ baseUrl: `${baseUrl}/v1` });
+    const auth = await adapter.checkAuth();
+    expect(auth.state).toBe('misconfigured');
+    expect(auth.error).toContain('non-JSON');
+
+    const handle = await adapter.startTurn(baseReq(makeTempDir()));
+    const events: NormalizedAgentEvent[] = [];
+    for await (const evt of handle.events) events.push(evt);
+    expect(events.some((e) => e.type === 'error' && e.message.includes('model crashed'))).toBe(
+      true,
+    );
+    expect(events.at(-1)).toMatchObject({ type: 'turn_complete', stopReason: 'error' });
+
+    const offline = new LocalOpenAiAdapter({ baseUrl: 'http://127.0.0.1:1' });
+    const offlineAuth = await offline.checkAuth({ timeoutMs: 1000 });
+    expect(offlineAuth.error).toContain('http://127.0.0.1:1/v1/models');
   });
 });

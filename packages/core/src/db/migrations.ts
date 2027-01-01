@@ -266,9 +266,31 @@ const MIGRATIONS: readonly Migration[] = [
   },
 ];
 
+const INDEX_STATEMENTS = `
+CREATE INDEX IF NOT EXISTS idx_runs_parent_run_id ON runs(parent_run_id);
+CREATE INDEX IF NOT EXISTS idx_events_stage_id ON events(stage_id);
+CREATE INDEX IF NOT EXISTS idx_permissions_repo_id ON permissions(repo_id);
+CREATE INDEX IF NOT EXISTS idx_permissions_stage_id ON permissions(stage_id);
+CREATE INDEX IF NOT EXISTS idx_cost_stage_id ON cost_entries(stage_id);
+CREATE INDEX IF NOT EXISTS idx_xp_events_run_id ON xp_events(run_id);
+CREATE INDEX IF NOT EXISTS idx_xp_events_repo_id ON xp_events(repo_id);
+CREATE INDEX IF NOT EXISTS idx_xp_events_skill_ts ON xp_events(skill_id, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_slayer_repo_id ON slayer_tasks(repo_id);
+CREATE INDEX IF NOT EXISTS idx_slayer_run_id ON slayer_tasks(run_id);
+CREATE INDEX IF NOT EXISTS idx_presets_repo_id ON presets(repo_id);
+CREATE INDEX IF NOT EXISTS idx_bank_presets_repo_id ON bank_presets(repo_id);
+CREATE INDEX IF NOT EXISTS idx_bank_presets_pipeline_preset_id ON bank_presets(pipeline_preset_id);
+`;
+
 export function runMigrations(db: DatabaseSync): number {
   const row = db.prepare('PRAGMA user_version').get() as { user_version: number } | undefined;
   let currentVersion = row?.user_version ?? 0;
+
+  if (currentVersion > LATEST_SCHEMA_VERSION) {
+    throw new Error(
+      `Database schema version ${currentVersion} is newer than supported version ${LATEST_SCHEMA_VERSION}. Refusing to downgrade.`,
+    );
+  }
 
   for (const migration of MIGRATIONS) {
     if (migration.version <= currentVersion) {
@@ -281,10 +303,17 @@ export function runMigrations(db: DatabaseSync): number {
       db.exec('COMMIT');
       currentVersion = migration.version;
     } catch (err) {
-      db.exec('ROLLBACK');
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // Never mask the original migration error.
+      }
       throw err;
     }
   }
+
+  // Idempotently ensure FK and query indexes exist for both new and upgraded v1 databases.
+  db.exec(INDEX_STATEMENTS);
 
   return currentVersion;
 }

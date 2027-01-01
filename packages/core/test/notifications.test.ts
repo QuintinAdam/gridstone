@@ -22,6 +22,9 @@ describe('NotificationDispatcher', () => {
       runId: process.env.GRIDSTONE_RUN_ID,
       repo: process.env.GRIDSTONE_REPO,
       status: process.env.GRIDSTONE_STATUS,
+      title: process.env.GRIDSTONE_NOTIFICATION_TITLE,
+      body: process.env.GRIDSTONE_NOTIFICATION_BODY,
+      urgency: process.env.GRIDSTONE_NOTIFICATION_URGENCY,
     }))`;
 
     const received: Array<{ title: string; body: string }> = [];
@@ -53,7 +56,34 @@ describe('NotificationDispatcher', () => {
       runId: 'run-42',
       repo: 'demo',
       status: 'completed',
+      title: 'Run finished',
+      body: 'Leaked [REDACTED] here',
+      urgency: 'normal',
     });
+  });
+
+  it('redacts secrets in hook metadata and stderr', async () => {
+    const dispatcher = new NotificationDispatcher({
+      desktop: false,
+      hook: {
+        argv: [
+          process.execPath,
+          '-e',
+          'console.error("err sk-ant-secret1234567890"); process.exit(2)',
+        ],
+        timeoutMs: 10_000,
+      },
+    });
+
+    const result = await dispatcher.dispatch({
+      event: 'run.failed',
+      repo: 'sk-ant-repo1234567890',
+      title: 'Fail',
+      body: 'Boom',
+    });
+    expect(result.hookSent).toBe(false);
+    expect(result.errors[0]).not.toContain('sk-ant-');
+    expect(result.errors[0]).toContain('[REDACTED]');
   });
 
   it('reports hook errors without throwing', async () => {

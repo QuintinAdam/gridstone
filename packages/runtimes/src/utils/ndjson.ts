@@ -1,26 +1,62 @@
 import { StringDecoder } from 'node:string_decoder';
 import { redactSecrets } from './redact.js';
 
+export const MAX_NDJSON_LINE_BYTES = 16 * 1024 * 1024;
+
 export class NdjsonLineSplitter {
   private readonly decoder = new StringDecoder('utf8');
+  private readonly maxLineLength: number;
   private buffer = '';
+  private skippingOversized = false;
+  public droppedOversizedLines = 0;
+
+  constructor(options?: { maxLineLength?: number }) {
+    this.maxLineLength = options?.maxLineLength ?? MAX_NDJSON_LINE_BYTES;
+  }
 
   push(chunk: Buffer | Uint8Array | string): string[] {
     const text = typeof chunk === 'string' ? chunk : this.decoder.write(Buffer.from(chunk));
-    this.buffer += text;
-
     const lines: string[] = [];
-    let newlineIdx = this.buffer.indexOf('\n');
-    while (newlineIdx !== -1) {
-      let line = this.buffer.slice(0, newlineIdx);
+    let offset = 0;
+
+    while (offset < text.length) {
+      const newlineIdx = text.indexOf('\n', offset);
+      if (newlineIdx === -1) {
+        if (!this.skippingOversized) {
+          const remaining = text.slice(offset);
+          if (this.buffer.length + remaining.length > this.maxLineLength) {
+            this.buffer = '';
+            this.skippingOversized = true;
+            this.droppedOversizedLines += 1;
+          } else {
+            this.buffer += remaining;
+          }
+        }
+        break;
+      }
+
+      if (this.skippingOversized) {
+        this.skippingOversized = false;
+        offset = newlineIdx + 1;
+        continue;
+      }
+
+      const segment = text.slice(offset, newlineIdx);
+      offset = newlineIdx + 1;
+      if (this.buffer.length + segment.length > this.maxLineLength) {
+        this.buffer = '';
+        this.droppedOversizedLines += 1;
+        continue;
+      }
+
+      let line = this.buffer + segment;
+      this.buffer = '';
       if (line.endsWith('\r')) {
         line = line.slice(0, -1);
       }
-      this.buffer = this.buffer.slice(newlineIdx + 1);
       if (line.length > 0) {
         lines.push(line);
       }
-      newlineIdx = this.buffer.indexOf('\n');
     }
 
     return lines;
@@ -28,7 +64,17 @@ export class NdjsonLineSplitter {
 
   flush(): string[] {
     const tail = this.decoder.end();
+    if (this.skippingOversized) {
+      this.skippingOversized = false;
+      this.buffer = '';
+      return [];
+    }
     if (tail) {
+      if (this.buffer.length + tail.length > this.maxLineLength) {
+        this.buffer = '';
+        this.droppedOversizedLines += 1;
+        return [];
+      }
       this.buffer += tail;
     }
     const lines: string[] = [];

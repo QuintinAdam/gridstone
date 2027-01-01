@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { PRICING_VERSION, buildCostSummary, estimateCostUsd } from '../src/pricing/index.js';
+import {
+  PRICING_VERSION,
+  buildCostSummary,
+  estimateCostUsd,
+  lookupModelPricing,
+} from '../src/pricing/index.js';
 
 describe('pricing', () => {
   it('estimates costs for Anthropic, OpenAI, Google, local, and mock models', () => {
@@ -79,5 +84,11 @@ describe('pricing', () => {
     expect(summary.byRuntime.ollama?.costUsd).toBe(0);
     expect(summary.byRepo['repo-a']?.entryCount).toBe(2);
     expect(summary.bySource.local_free?.entryCount).toBe(1);
+  });
+
+  it('enforces delimiter boundaries during prefix lookup', () => {
+    expect(lookupModelPricing('o3')).not.toBeNull();
+    expect(lookupModelPricing('o3-2025-04-16')).not.toBeNull();
+    expect(lookupModelPricing('o30-local')).toBeNull();
   });
 });

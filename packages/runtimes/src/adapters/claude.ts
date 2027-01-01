@@ -173,10 +173,7 @@ export class ClaudeAdapter implements RuntimeAdapter {
 
   async checkAuth(options?: { timeoutMs?: number; redact?: boolean }): Promise<AuthStatus> {
     const checkedAt = nowIso();
-    const timeoutMs = Math.min(
-      options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
-      DEFAULT_PROBE_TIMEOUT_MS,
-    );
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
     const redact = options?.redact ?? true;
     const binaryPath = this.resolve();
 
@@ -302,13 +299,17 @@ export class ClaudeAdapter implements RuntimeAdapter {
   async healthPing(options?: {
     mode?: 'control_plane' | 'minimal_inference';
     timeoutMs?: number;
+    redact?: boolean;
+    authStatus?: AuthStatus;
   }): Promise<HealthPingResult> {
     const mode = options?.mode ?? 'control_plane';
     const startedAt = Date.now();
     const checkedAt = nowIso();
+    const redact = options?.redact ?? true;
 
     if (mode === 'control_plane') {
-      const auth = await this.checkAuth({ timeoutMs: options?.timeoutMs });
+      const auth =
+        options?.authStatus ?? (await this.checkAuth({ timeoutMs: options?.timeoutMs, redact }));
       const availableModels = await this.listModels({ timeoutMs: options?.timeoutMs });
       const errorCode =
         auth.state === 'not_installed'
@@ -363,7 +364,9 @@ export class ClaudeAdapter implements RuntimeAdapter {
       { timeoutMs, env: this.env },
     );
 
-    const warnings = res.stderr.trim() ? [redactSecrets(res.stderr.trim(), this.env)] : [];
+    const warnings = res.stderr.trim()
+      ? [redactDiagnosticText(res.stderr.trim(), redact, this.env)]
+      : [];
     if (res.timedOut) {
       return {
         runtimeId: this.id,
@@ -386,7 +389,7 @@ export class ClaudeAdapter implements RuntimeAdapter {
       errorCode: ok ? undefined : 'RUNTIME_ERROR',
       errorMessage: ok
         ? undefined
-        : redactSecrets(res.stderr || res.stdout || 'Ping failed', this.env),
+        : redactDiagnosticText(res.stderr || res.stdout || 'Ping failed', redact, this.env),
       checkedAt,
     };
   }
@@ -461,7 +464,6 @@ export class ClaudeAdapter implements RuntimeAdapter {
     const stderrCollector = new StderrCollector({ env: this.env });
     const toolNames = new Map<string, string>();
     const seenToolStarts = new Set<string>();
-    const pendingPermissions = new Map<string, string>();
     let streamedText = false;
     let streamedThinking = false;
     let sessionId = req.sessionId;
@@ -586,6 +588,8 @@ export class ClaudeAdapter implements RuntimeAdapter {
             });
           }
         }
+        streamedText = false;
+        streamedThinking = false;
         return;
       }
 
@@ -624,7 +628,6 @@ export class ClaudeAdapter implements RuntimeAdapter {
               ? request.subtype
               : 'tool';
         const input = asRecord(request.input);
-        pendingPermissions.set(requestId, toolName);
         queue.push({
           type: 'permission_request',
           timestamp: nowIso(),
@@ -776,7 +779,7 @@ export class ClaudeAdapter implements RuntimeAdapter {
     });
 
     // Write initial prompt into stream-json stdin
-    if (child.stdin.writable) {
+    if (!child.stdin.destroyed && child.stdin.writable) {
       child.stdin.write(buildUserMessageLine(req.prompt));
     }
 
@@ -784,8 +787,7 @@ export class ClaudeAdapter implements RuntimeAdapter {
       turnId: req.turnId,
       events: queue,
       async respondToPermission(decision: PermissionDecision): Promise<void> {
-        pendingPermissions.delete(decision.requestId);
-        if (!child.stdin.writable) return;
+        if (child.stdin.destroyed || !child.stdin.writable) return;
         const allow = decision.decision === 'allow_once' || decision.decision === 'allow_session';
         const payload = {
           type: 'control_response',
@@ -806,7 +808,7 @@ export class ClaudeAdapter implements RuntimeAdapter {
         child.stdin.write(`${JSON.stringify(payload)}\n`);
       },
       async steer(message: string): Promise<void> {
-        if (!child.stdin.writable) return;
+        if (child.stdin.destroyed || !child.stdin.writable) return;
         child.stdin.write(buildUserMessageLine(message));
       },
       cancel: async (_reason?: string): Promise<void> => {
@@ -814,7 +816,7 @@ export class ClaudeAdapter implements RuntimeAdapter {
         await cancelProcessGroup(child, {
           timings: this.cancelTimings,
           onProtocolCancel: () => {
-            if (child.stdin.writable) {
+            if (!child.stdin.destroyed && child.stdin.writable) {
               child.stdin.write(
                 `${JSON.stringify({
                   type: 'control_request',

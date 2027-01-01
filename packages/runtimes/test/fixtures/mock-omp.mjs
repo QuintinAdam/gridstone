@@ -15,6 +15,21 @@ if (args[0] === 'usage' && args[1] === 'accounts') {
   process.exit(0);
 }
 
+const approvalArg = args.find((a) => a.startsWith('--approval-mode='));
+const validApprovalModes = new Set(['always-ask', 'always-ask-cached', 'write', 'yolo']);
+if (approvalArg && !validApprovalModes.has(approvalArg.slice('--approval-mode='.length))) {
+  process.stderr.write(`Invalid --approval-mode: ${approvalArg}\n`);
+  process.exit(2);
+}
+if (args.some((a) => a === '--max-budget-usd' || a.startsWith('--max-budget-usd='))) {
+  process.stderr.write('Unsupported flag --max-budget-usd; use --max-cost\n');
+  process.exit(2);
+}
+if (args.includes('--fork')) {
+  process.stderr.write('Unsupported flag --fork\n');
+  process.exit(2);
+}
+
 process.stdout.write(
   `${JSON.stringify({
     type: 'session',
@@ -36,5 +51,8 @@ process.stdout.write(
     },
   })}\n`,
 );
+if (process.env.MOCK_OMP_EMIT_AGENT_END === '1') {
+  process.stdout.write(`${JSON.stringify({ type: 'agent_end' })}\n`);
+}
 process.stderr.write('Budget cap exceeded\n');
 process.exit(3);

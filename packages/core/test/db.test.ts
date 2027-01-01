@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { StateDb } from '../src/db/index.js';
+import { runMigrations } from '../src/db/migrations.js';
 import { hashToken } from '../src/security/tokens.js';
 import { SKILL_IDS } from '../src/types/progression.js';
 
@@ -356,5 +358,104 @@ describe('StateDb', () => {
     const remaining = db.getEventsAfter(0);
     expect(remaining).toHaveLength(2);
     expect(remaining.map((e) => e.kind)).toEqual(['stage_state', 'log']);
+  });
+
+  it('guards against schema downgrades, distinguishes null vs undefined trust in upsertRepo, isolates bad FK events, and rounds costs', () => {
+    const futureDb = new DatabaseSync(':memory:');
+    try {
+      futureDb.exec('PRAGMA user_version = 999');
+      expect(() => runMigrations(futureDb)).toThrow(/downgrade/i);
+    } finally {
+      futureDb.close();
+    }
+
+    const baseStack = {
+      languages: [],
+      frameworks: [],
+      defaultBranch: 'main',
+      proposedCommands: {},
+      uiGlobs: [],
+      agentDocs: [],
+      designDocs: [],
+      skills: [],
+      toolchains: {},
+      hasMakefile: false,
+      makefileTargets: [],
+      binHelpers: [],
+      safetyRules: [],
+      detectedAt: 0,
+    };
+    const trustHash = 'c'.repeat(64);
+    db.upsertRepo({
+      id: 'r-trust',
+      name: 'trust-repo',
+      path: '/tmp/trust-repo',
+      defaultBranch: 'main',
+      stack: baseStack,
+      configOverride: {},
+      trustedLocalHash: trustHash,
+      trustedAt: 123,
+    });
+    // undefined keeps existing trust
+    const kept = db.upsertRepo({
+      id: 'r-trust',
+      name: 'trust-repo-renamed',
+      path: '/tmp/trust-repo',
+      defaultBranch: 'main',
+      stack: baseStack,
+      configOverride: {},
+    });
+    expect(kept.trustedLocalHash).toBe(trustHash);
+    // explicit null clears trust
+    const cleared = db.upsertRepo({
+      id: 'r-trust',
+      name: 'trust-repo-renamed',
+      path: '/tmp/trust-repo',
+      defaultBranch: 'main',
+      stack: baseStack,
+      configOverride: {},
+      trustedLocalHash: null,
+      trustedAt: null,
+    });
+    expect(cleared.trustedLocalHash).toBeNull();
+    expect(cleared.trustedAt).toBeNull();
+
+    // Bad FK event is isolated without dropping valid events
+    db.appendEvent({ runId: 'nonexistent-run', kind: 'log', payload: { bad: true } });
+    db.appendEvent({ runId: null, kind: 'log', payload: { good: true } });
+    const flushed = db.flushEvents();
+    expect(flushed).toHaveLength(1);
+    expect(flushed[0]?.payload).toEqual({ good: true });
+
+    // Cost rounding prevents float drift (0.1 + 0.2)
+    db.createRun({
+      id: 'run-round',
+      repoId: 'r-trust',
+      presetId: 'quick-strike',
+      title: 'Round',
+      prompt: 'hi',
+      runtimeDefault: 'claude',
+    });
+    for (const c of [0.1, 0.2]) {
+      db.recordCostEntry({
+        runId: 'run-round',
+        stageId: null,
+        repoId: 'r-trust',
+        runtime: 'claude',
+        model: 'claude-sonnet-4-5',
+        inputTokens: 1,
+        outputTokens: 1,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: c,
+        source: 'estimated',
+        pricingVersion: 'v1',
+      });
+    }
+    expect(db.getRun('run-round')?.totalCostUsd).toBe(0.3);
+
+    // appendEvent after close is a safe no-op
+    db.close();
+    expect(db.appendEvent({ kind: 'log', payload: { afterClose: true } })).toBeNull();
   });
 });
