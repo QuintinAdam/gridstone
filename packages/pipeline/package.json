@@ -13,7 +13,7 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "test": "vitest run test"
+    "test": "vitest run --root ../.. packages/pipeline/test"
   },
   "dependencies": {
     "@gridstone/core": "workspace:*",
