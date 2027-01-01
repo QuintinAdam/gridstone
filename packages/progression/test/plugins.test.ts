@@ -102,10 +102,39 @@ describe('RuneLite-style plugin system', () => {
       ]).ok,
     ).toBe(false);
     // Missing explicit user grant
-    expect(registry.registerThirdParty(validManifest, ['runs:subscribe']).ok).toBe(false);
-    // Granted succeeds
-    const reg = registry.registerThirdParty(validManifest, ['runs:subscribe', 'ui:header-pill']);
+    expect(
+      registry.registerThirdParty(validManifest, ['runs:subscribe'], 'export default {}').ok,
+    ).toBe(false);
+    // Missing or mismatched content when sha256 is declared fails
+    expect(
+      registry.registerThirdParty(validManifest, ['runs:subscribe', 'ui:header-pill']).ok,
+    ).toBe(false);
+    expect(
+      registry.registerThirdParty(
+        validManifest,
+        ['runs:subscribe', 'ui:header-pill'],
+        'export default { tampered: true }',
+      ).ok,
+    ).toBe(false);
+    // Third-party plugins attempting stealth leaks when stealthHidden: false fail validation
+    expect(
+      validatePluginManifest({
+        ...validManifest,
+        name: 'Slayer Helper',
+        stealthHidden: false,
+      }).valid,
+    ).toBe(false);
+    // Granted with matching content succeeds and forces defaultEnabled: false
+    const reg = registry.registerThirdParty(
+      { ...validManifest, defaultEnabled: true },
+      ['runs:subscribe', 'ui:header-pill'],
+      'export default {}',
+    );
     expect(reg.ok).toBe(true);
+    if (reg.ok) {
+      expect(reg.plugin.defaultEnabled).toBe(false);
+      expect(registry.isEnabled('custom-status-bar')).toBe(false);
+    }
     expect(registry.unregisterThirdParty('custom-status-bar')).toBe(true);
   });
 });

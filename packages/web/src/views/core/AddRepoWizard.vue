@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue';
-import { type RepoWithTrust, type ScanCandidate, apiClient } from '../../api/client';
+import { computed, ref } from 'vue';
+import { type RepoPreviewResponse, type ScanCandidate, apiClient } from '../../api/client';
 import { useGridstoneStore } from '../../stores/gridstone';
 
 const emit = defineEmits<{
@@ -16,10 +16,40 @@ const cloneUrl = ref('');
 const cloneTargetDir = ref('');
 const candidates = ref<ScanCandidate[]>([]);
 const scannedOnce = ref(false);
-const addedRepo = ref<RepoWithTrust | null>(null);
+const previewRepo = ref<(RepoPreviewResponse & { id?: string; persisted: boolean }) | null>(null);
 const approveTrust = ref(true);
 const busy = ref(false);
 const error = ref<string | null>(null);
+const quickScanDirs = ['~/Code', '~/Projects', '~/Developer'] as const;
+
+const desktopBridge = computed(() =>
+  typeof window !== 'undefined' ? window.gridstoneDesktop : undefined,
+);
+const canBrowseFolder = computed(() => Boolean(desktopBridge.value?.pickDirectory));
+
+async function browseFolder(target: 'local' | 'scan' | 'clone'): Promise<void> {
+  const picker = desktopBridge.value?.pickDirectory;
+  if (!picker) return;
+  try {
+    const picked = await picker();
+    if (!picked) return;
+    if (target === 'local') {
+      localPath.value = picked;
+    } else if (target === 'scan') {
+      scanParentDir.value = picked;
+      void runScan();
+    } else {
+      cloneTargetDir.value = picked;
+    }
+  } catch (err) {
+    error.value = (err as Error).message;
+  }
+}
+
+function quickScan(dir: string): void {
+  scanParentDir.value = dir;
+  void runScan();
+}
 
 async function runScan(): Promise<void> {
   if (!scanParentDir.value.trim()) return;
@@ -36,12 +66,13 @@ async function runScan(): Promise<void> {
   }
 }
 
-async function addLocal(repoPath: string): Promise<void> {
+async function inspectLocal(repoPath: string): Promise<void> {
+  if (!repoPath.trim()) return;
   busy.value = true;
   error.value = null;
   try {
-    const res = await apiClient.addRepo({ path: repoPath });
-    addedRepo.value = { ...res.repo, trustStatus: res.trustStatus };
+    const res = await apiClient.previewRepo(repoPath.trim());
+    previewRepo.value = { ...res, persisted: false };
   } catch (err) {
     error.value = (err as Error).message;
   } finally {
@@ -55,7 +86,15 @@ async function runClone(): Promise<void> {
   error.value = null;
   try {
     const res = await apiClient.cloneRepo(cloneUrl.value.trim(), cloneTargetDir.value.trim());
-    addedRepo.value = { ...res.repo, trustStatus: res.trustStatus };
+    previewRepo.value = {
+      id: res.repo.id,
+      name: res.repo.name,
+      path: res.repo.path,
+      defaultBranch: res.repo.defaultBranch,
+      stack: res.repo.stack,
+      trustStatus: res.trustStatus,
+      persisted: true,
+    };
   } catch (err) {
     error.value = (err as Error).message;
   } finally {
@@ -64,15 +103,26 @@ async function runClone(): Promise<void> {
 }
 
 async function finalizeSave(): Promise<void> {
-  if (!addedRepo.value) return;
+  if (!previewRepo.value) return;
   busy.value = true;
   error.value = null;
   try {
-    if (addedRepo.value.trustStatus?.quarantined && approveTrust.value && addedRepo.value.trustStatus.localHash) {
-      await apiClient.trustRepo(addedRepo.value.id, addedRepo.value.trustStatus.localHash);
+    let savedId = previewRepo.value.id;
+    let trustStatus = previewRepo.value.trustStatus;
+    if (!previewRepo.value.persisted || !savedId) {
+      const res = await apiClient.addRepo({
+        path: previewRepo.value.path,
+        name: previewRepo.value.name,
+        defaultBranch: previewRepo.value.defaultBranch,
+      });
+      savedId = res.repo.id;
+      trustStatus = res.trustStatus;
+    }
+    if (trustStatus?.quarantined && approveTrust.value && trustStatus.localHash) {
+      await apiClient.trustRepo(savedId, trustStatus.localHash);
     }
     await store.refreshRepos();
-    emit('done', addedRepo.value.id);
+    emit('done', savedId);
   } catch (err) {
     error.value = (err as Error).message;
   } finally {
@@ -103,7 +153,7 @@ async function finalizeSave(): Promise<void> {
     </div>
 
     <!-- Step 1: Source selection -->
-    <div v-if="!addedRepo" class="space-y-4">
+    <div v-if="!previewRepo" class="space-y-4">
       <div class="flex items-center gap-2">
         <button
           v-for="tab in ([['local', 'Local Folder'], ['scan', 'Scan Parent Dir'], ['clone', 'Clone Git URL']] as const)"
@@ -128,39 +178,81 @@ async function finalizeSave(): Promise<void> {
         <template v-if="mode === 'local'">
           <label class="block space-y-1.5">
             <span class="text-[12px] font-medium" style="color: var(--gs-text-secondary);">Repository path</span>
-            <input
-              v-model="localPath"
-              type="text"
-              placeholder="/Users/you/Code/my-repo"
-              class="w-full rounded border px-3 py-2 text-[13px] font-mono outline-none"
-              style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
-            />
+            <div class="flex gap-2">
+              <input
+                v-model="localPath"
+                type="text"
+                placeholder="~/Code/my-repo"
+                class="flex-1 rounded border px-3 py-2 text-[13px] font-mono outline-none"
+                style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
+                @keydown.enter="inspectLocal(localPath)"
+              />
+              <button
+                v-if="canBrowseFolder"
+                type="button"
+                :disabled="busy"
+                class="px-3 py-2 rounded-[6px] border text-[12px] font-medium whitespace-nowrap cursor-pointer disabled:opacity-50"
+                style="border-color: var(--gs-border-default); color: var(--gs-text-primary); background: var(--gs-bg-elevated);"
+                @click="browseFolder('local')"
+              >
+                Browse Folder…
+              </button>
+            </div>
           </label>
           <button
             type="button"
             :disabled="busy || !localPath.trim()"
             class="px-4 py-2 rounded-[6px] text-[12.5px] font-semibold cursor-pointer disabled:opacity-50"
-            style="background: var(--gs-accent-primary); color: #0D0F12;"
-            @click="addLocal(localPath.trim())"
+            style="background: var(--gs-accent-primary); color: var(--gs-text-on-accent);"
+            @click="inspectLocal(localPath)"
           >
             {{ busy ? 'Inspecting…' : 'Detect Stack & Preview' }}
           </button>
         </template>
 
         <template v-else-if="mode === 'scan'">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-[11px]" style="color: var(--gs-text-muted);">Quick scan:</span>
+            <button
+              v-for="dir in quickScanDirs"
+              :key="dir"
+              type="button"
+              :disabled="busy"
+              class="px-2 py-0.5 rounded-full border font-mono text-[11px] cursor-pointer disabled:opacity-50 hover:opacity-90"
+              :style="
+                scanParentDir === dir
+                  ? 'background: var(--gs-accent-tint); border-color: var(--gs-accent-primary); color: var(--gs-accent-primary);'
+                  : 'background: var(--gs-bg-elevated); border-color: var(--gs-border-default); color: var(--gs-text-secondary);'
+              "
+              @click="quickScan(dir)"
+            >
+              {{ dir }}
+            </button>
+          </div>
           <div class="flex gap-2">
             <input
               v-model="scanParentDir"
               type="text"
-              placeholder="/Users/you/Code"
+              placeholder="~/Code"
               class="flex-1 rounded border px-3 py-2 text-[13px] font-mono outline-none"
               style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
+              @keydown.enter="runScan"
             />
+            <button
+              v-if="canBrowseFolder"
+              type="button"
+              :disabled="busy"
+              class="px-3 py-2 rounded-[6px] border text-[12px] font-medium whitespace-nowrap cursor-pointer disabled:opacity-50"
+              style="border-color: var(--gs-border-default); color: var(--gs-text-primary); background: var(--gs-bg-elevated);"
+              @click="browseFolder('scan')"
+            >
+              Browse Folder…
+            </button>
             <button
               type="button"
               :disabled="busy || !scanParentDir.trim()"
               class="px-4 py-2 rounded-[6px] text-[12.5px] font-semibold cursor-pointer disabled:opacity-50"
-              style="background: var(--gs-accent-primary); color: #0D0F12;"
+              style="background: var(--gs-accent-primary); color: var(--gs-text-on-accent);"
               @click="runScan"
             >
               Scan
@@ -184,7 +276,7 @@ async function finalizeSave(): Promise<void> {
                 :disabled="cand.registered || busy"
                 class="px-2.5 py-1 rounded text-[11.5px] font-medium border cursor-pointer disabled:opacity-50"
                 style="border-color: var(--gs-border-gold); color: var(--gs-accent-primary);"
-                @click="addLocal(cand.path)"
+                @click="inspectLocal(cand.path)"
               >
                 {{ cand.registered ? 'Added' : 'Select' }}
               </button>
@@ -208,23 +300,37 @@ async function finalizeSave(): Promise<void> {
               placeholder="https://github.com/org/repo.git"
               class="w-full rounded border px-3 py-2 text-[13px] font-mono outline-none"
               style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
+              @keydown.enter="runClone"
             />
           </label>
           <label class="block space-y-1">
             <span class="text-[12px] font-medium" style="color: var(--gs-text-secondary);">Target parent directory</span>
-            <input
-              v-model="cloneTargetDir"
-              type="text"
-              placeholder="/Users/you/Code"
-              class="w-full rounded border px-3 py-2 text-[13px] font-mono outline-none"
-              style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
-            />
+            <div class="flex gap-2">
+              <input
+                v-model="cloneTargetDir"
+                type="text"
+                placeholder="~/Code"
+                class="flex-1 rounded border px-3 py-2 text-[13px] font-mono outline-none"
+                style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
+                @keydown.enter="runClone"
+              />
+              <button
+                v-if="canBrowseFolder"
+                type="button"
+                :disabled="busy"
+                class="px-3 py-2 rounded-[6px] border text-[12px] font-medium whitespace-nowrap cursor-pointer disabled:opacity-50"
+                style="border-color: var(--gs-border-default); color: var(--gs-text-primary); background: var(--gs-bg-elevated);"
+                @click="browseFolder('clone')"
+              >
+                Browse Folder…
+              </button>
+            </div>
           </label>
           <button
             type="button"
             :disabled="busy || !cloneUrl.trim() || !cloneTargetDir.trim()"
             class="px-4 py-2 rounded-[6px] text-[12.5px] font-semibold cursor-pointer disabled:opacity-50"
-            style="background: var(--gs-accent-primary); color: #0D0F12;"
+            style="background: var(--gs-accent-primary); color: var(--gs-text-on-accent);"
             @click="runClone"
           >
             {{ busy ? 'Cloning…' : 'Clone & Detect Stack' }}
@@ -241,11 +347,11 @@ async function finalizeSave(): Promise<void> {
     >
       <div class="flex items-center justify-between">
         <div>
-          <h2 class="text-[16px] font-semibold" style="color: var(--gs-text-primary);">{{ addedRepo.name }}</h2>
-          <p class="text-[11.5px] font-mono" style="color: var(--gs-text-muted);">{{ addedRepo.path }}</p>
+          <h2 class="text-[16px] font-semibold" style="color: var(--gs-text-primary);">{{ previewRepo.name }}</h2>
+          <p class="text-[11.5px] font-mono" style="color: var(--gs-text-muted);">{{ previewRepo.path }}</p>
         </div>
         <span class="text-[11px] font-mono px-2 py-0.5 rounded" style="background: var(--gs-bg-subtle); color: var(--gs-text-secondary);">
-          branch: {{ addedRepo.defaultBranch }}
+          branch: {{ previewRepo.defaultBranch }}
         </span>
       </div>
 
@@ -253,13 +359,13 @@ async function finalizeSave(): Promise<void> {
         <div class="rounded border p-3" style="background: var(--gs-bg-elevated); border-color: var(--gs-border-subtle);">
           <div class="text-[11px] uppercase tracking-wider mb-1" style="color: var(--gs-text-muted);">Detected Languages</div>
           <div style="color: var(--gs-text-primary);">
-            {{ addedRepo.stack.languages.join(', ') || 'None detected' }}
+            {{ previewRepo.stack.languages.join(', ') || 'None detected' }}
           </div>
         </div>
         <div class="rounded border p-3" style="background: var(--gs-bg-elevated); border-color: var(--gs-border-subtle);">
           <div class="text-[11px] uppercase tracking-wider mb-1" style="color: var(--gs-text-muted);">Frameworks</div>
           <div style="color: var(--gs-text-primary);">
-            {{ addedRepo.stack.frameworks.join(', ') || 'None detected' }}
+            {{ previewRepo.stack.frameworks.join(', ') || 'None detected' }}
           </div>
         </div>
       </div>
@@ -267,7 +373,7 @@ async function finalizeSave(): Promise<void> {
       <div class="rounded border p-3 space-y-1.5" style="background: var(--gs-bg-elevated); border-color: var(--gs-border-subtle);">
         <div class="text-[11px] uppercase tracking-wider" style="color: var(--gs-text-muted);">Proposed Safe Commands (argv[])</div>
         <div
-          v-for="(argv, key) in addedRepo.stack.proposedCommands"
+          v-for="(argv, key) in previewRepo.stack.proposedCommands"
           :key="key"
           class="font-mono text-[12px]"
           style="color: var(--gs-text-secondary);"
@@ -278,7 +384,7 @@ async function finalizeSave(): Promise<void> {
 
       <!-- Trust Hash Card -->
       <div
-        v-if="addedRepo.trustStatus?.quarantined"
+        v-if="previewRepo.trustStatus?.quarantined"
         class="rounded-[8px] border p-4 space-y-2"
         style="background: rgba(212, 148, 58, 0.08); border-color: var(--gs-warning);"
       >
@@ -286,10 +392,10 @@ async function finalizeSave(): Promise<void> {
           .gridstone.json executable fields quarantined
         </div>
         <p class="text-[12px]" style="color: var(--gs-text-secondary);">
-          Fields: <span class="font-mono">{{ addedRepo.trustStatus.quarantinedFields.join(', ') }}</span>
+          Fields: <span class="font-mono">{{ previewRepo.trustStatus.quarantinedFields.join(', ') }}</span>
         </p>
         <p class="text-[11px] font-mono break-all" style="color: var(--gs-text-muted);">
-          SHA-256: {{ addedRepo.trustStatus.localHash }}
+          SHA-256: {{ previewRepo.trustStatus.localHash }}
         </p>
         <label class="flex items-center gap-2 pt-1 text-[12.5px] cursor-pointer" style="color: var(--gs-text-primary);">
           <input v-model="approveTrust" type="checkbox" />
@@ -302,7 +408,7 @@ async function finalizeSave(): Promise<void> {
           type="button"
           class="px-3 py-1.5 rounded-[6px] border text-[12px] cursor-pointer"
           style="border-color: var(--gs-border-default); color: var(--gs-text-secondary);"
-          @click="addedRepo = null"
+          @click="previewRepo = null"
         >
           Back
         </button>
@@ -310,7 +416,7 @@ async function finalizeSave(): Promise<void> {
           type="button"
           :disabled="busy"
           class="px-4 py-1.5 rounded-[6px] text-[12.5px] font-semibold cursor-pointer disabled:opacity-50"
-          style="background: var(--gs-accent-primary); color: #0D0F12;"
+          style="background: var(--gs-accent-primary); color: var(--gs-text-on-accent);"
           @click="finalizeSave"
         >
           Save Repository

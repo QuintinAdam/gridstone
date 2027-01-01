@@ -117,11 +117,16 @@ export class IronmanTracker {
   }
 
   setMode(mode: IronmanMode): void {
+    const prevMode = this.state.mode;
     this.state.mode = mode;
     if (mode === 'none') {
       this.state.streakCount = 0;
-    }
-    if (mode === 'hardcore') {
+      this.state.downgradedFrom = null;
+      this.state.downgradeReason = null;
+      this.state.downgradedAt = null;
+    } else if (mode === 'standard' && prevMode === 'hardcore') {
+      this.state.streakCount = 0;
+    } else if (mode === 'hardcore') {
       this.state.downgradedFrom = null;
       this.state.downgradeReason = null;
       this.state.downgradedAt = null;

@@ -53,7 +53,13 @@ const guardrailEvents = computed(() => {
 async function loadRunData(): Promise<void> {
   actionError.value = null;
   actionNotice.value = null;
-  await store.selectRun(props.runId);
+  try {
+    await store.selectRun(props.runId);
+  } catch (err) {
+    diffText.value = '';
+    actionError.value = `Unable to load run: ${(err as Error).message}`;
+    return;
+  }
   loadingDiff.value = true;
   try {
     const diffRes = await apiClient.getRunDiff(props.runId);
@@ -127,6 +133,14 @@ async function handleRequestChanges(note: string): Promise<void> {
 }
 
 async function handleRewind(checkpointId: string): Promise<void> {
+  if (
+    typeof window !== 'undefined' &&
+    !window.confirm(
+      `Rewind working tree to checkpoint ${checkpointId}? Uncommitted edits in this worktree will be discarded.`,
+    )
+  ) {
+    return;
+  }
   busyAction.value = true;
   actionError.value = null;
   try {
@@ -261,11 +275,18 @@ const tabs = [
     </div>
 
     <!-- Tabs -->
-    <div class="flex items-center gap-1 border-b shrink-0" style="border-color: var(--gs-border-subtle);">
+    <div
+      class="flex items-center gap-1 border-b shrink-0"
+      style="border-color: var(--gs-border-subtle);"
+      role="tablist"
+      aria-label="Run detail views"
+    >
       <button
         v-for="tab in tabs"
         :key="tab.id"
         type="button"
+        role="tab"
+        :aria-selected="activeTab === tab.id"
         class="px-3 py-2 text-[12.5px] font-medium border-b-2 cursor-pointer transition-colors"
         :style="
           activeTab === tab.id
@@ -371,7 +392,7 @@ const tabs = [
           type="button"
           :disabled="busyAction || !steerText.trim()"
           class="px-3.5 py-2 rounded-[6px] text-[12px] font-semibold cursor-pointer disabled:opacity-50"
-          style="background: var(--gs-accent-primary); color: #0D0F12;"
+          style="background: var(--gs-accent-primary); color: var(--gs-text-on-accent);"
           @click="sendSteer"
         >
           Steer

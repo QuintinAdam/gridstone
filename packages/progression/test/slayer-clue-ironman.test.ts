@@ -204,5 +204,21 @@ describe('IronmanTracker', () => {
     const stdOk = tracker.recordRun({ runId: 'r4', inferenceEgressBytes: 0, ciPassed: true });
     expect(stdOk.accepted).toBe(true);
     expect(stdOk.zeroEgressVerified).toBe(true);
+
+    // Switching hardcore -> standard clears streak; switching to none clears downgrade metadata
+    tracker.setMode('hardcore');
+    expect(
+      tracker.recordRun({ runId: 'r5', inferenceEgressBytes: 0, ciPassed: true }).streakCount,
+    ).toBe(1);
+    tracker.setMode('standard');
+    expect(tracker.getState().streakCount).toBe(0);
+
+    tracker.setMode('hardcore');
+    tracker.recordRun({ runId: 'r6', inferenceEgressBytes: 0, ciPassed: false });
+    expect(tracker.getState().downgradedFrom).toBe('hardcore');
+    tracker.setMode('none');
+    expect(tracker.getState().downgradedFrom).toBeNull();
+    expect(tracker.getState().downgradeReason).toBeNull();
+    expect(tracker.getState().downgradedAt).toBeNull();
   });
 });

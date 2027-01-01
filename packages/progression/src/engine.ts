@@ -24,6 +24,7 @@ export const TYPO_PR_MAX_LINES = 3;
 export const TYPO_PR_BASE_XP_CAP = 75;
 export const MIN_ENTROPY_LOGICAL_HUNKS = 2;
 export const STALE_TODO_MIN_AGE_DAYS = 30;
+export const MAX_SEEN_TREE_HASHES_PER_KEY = 500;
 
 export type EvidenceType = XpEvent['evidenceType'];
 
@@ -398,12 +399,13 @@ export interface ProgressionSnapshot {
   skillXp: Record<SkillId, number>;
   dedupeKeys: string[];
   events: XpEvent[];
+  seenTreeHashes?: Record<string, string[]>;
 }
 
 export class ProgressionEngine {
   private readonly skillXp = new Map<SkillId, number>();
   private readonly dedupeKeys = new Set<string>();
-  private readonly seenTreeHashes = new Map<string, string>(); // repoId:action -> last treeHash
+  private readonly seenTreeHashes = new Map<string, Set<string>>(); // repoId:action -> bounded history of treeHashes
   private readonly dailyMicroCounts = new Map<string, number>(); // day:repoId -> count
   private readonly dailySecretFixCounts = new Map<string, number>(); // day:repoId -> count
   private readonly compactionRunCounts = new Map<string, number>(); // runId -> count
@@ -416,10 +418,42 @@ export class ProgressionEngine {
     for (const key of initial?.dedupeKeys ?? []) {
       this.dedupeKeys.add(key);
     }
+    if (initial?.seenTreeHashes) {
+      for (const [treeKey, hashes] of Object.entries(initial.seenTreeHashes)) {
+        for (const hash of hashes) {
+          if (typeof hash === 'string' && hash.length > 0) {
+            this.recordTreeHash(treeKey, hash);
+          }
+        }
+      }
+    }
     for (const ev of initial?.events ?? []) {
       this.events.push({ ...ev });
       this.dedupeKeys.add(ev.dedupeKey);
+      if (
+        ev.skillId === 'warding' &&
+        typeof ev.meta?.action === 'string' &&
+        typeof ev.meta?.treeHash === 'string' &&
+        ev.meta.treeHash.length > 0
+      ) {
+        this.recordTreeHash(`${ev.repoId}:${ev.meta.action}`, ev.meta.treeHash);
+      }
     }
+  }
+
+  private recordTreeHash(treeKey: string, treeHash: string): void {
+    let seen = this.seenTreeHashes.get(treeKey);
+    if (!seen) {
+      seen = new Set<string>();
+      this.seenTreeHashes.set(treeKey, seen);
+    }
+    if (seen.has(treeHash)) {
+      seen.delete(treeHash);
+    } else if (seen.size >= MAX_SEEN_TREE_HASHES_PER_KEY) {
+      const oldest = seen.values().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
+    }
+    seen.add(treeHash);
   }
 
   getProgress(skillId: SkillId, updatedAt: number = Date.now()): SkillProgress {
@@ -447,10 +481,15 @@ export class ProgressionEngine {
     for (const id of SKILL_IDS) {
       xpObj[id] = this.skillXp.get(id) ?? 0;
     }
+    const seenTreeHashes: Record<string, string[]> = {};
+    for (const [treeKey, hashes] of this.seenTreeHashes.entries()) {
+      seenTreeHashes[treeKey] = [...hashes].slice(-MAX_SEEN_TREE_HASHES_PER_KEY);
+    }
     return {
       skillXp: xpObj,
       dedupeKeys: [...this.dedupeKeys],
       events: this.getEvents(),
+      seenTreeHashes,
     };
   }
 
@@ -477,7 +516,7 @@ export class ProgressionEngine {
       return reject('whitespace_or_comment_only');
     }
     if (guards.unmergedSelfClosed) return reject('unmerged_self_closed');
-    if (guards.runStatus && guards.runStatus !== 'completed') {
+    if (guards.runStatus !== undefined && guards.runStatus !== 'completed') {
       return reject('run_not_completed');
     }
 
@@ -497,8 +536,12 @@ export class ProgressionEngine {
     let label = '';
     let isMicroTrigger = false;
 
-    const passesEntropy = (logicalHunks?: number, hasNewPassingTest?: boolean): boolean => {
-      if (logicalHunks === undefined && hasNewPassingTest === undefined) return true;
+    const passesEntropy = (
+      logicalHunks?: number,
+      hasNewPassingTest?: boolean,
+      allowOmitted = false,
+    ): boolean => {
+      if (logicalHunks === undefined && hasNewPassingTest === undefined) return allowOmitted;
       return Boolean(hasNewPassingTest) || (logicalHunks ?? 0) >= MIN_ENTROPY_LOGICAL_HUNKS;
     };
 
@@ -534,8 +577,13 @@ export class ProgressionEngine {
       case 'smithing': {
         if (action.action === 'worktree_pr_merged') {
           if (!action.ciPassed) return reject('ci_not_green');
+          if (action.changedLines !== undefined && action.changedLines <= 0) {
+            return reject('insufficient_entropy');
+          }
           const isTypo =
-            action.changedLines !== undefined && action.changedLines < TYPO_PR_MAX_LINES;
+            action.changedLines !== undefined &&
+            action.changedLines > 0 &&
+            action.changedLines < TYPO_PR_MAX_LINES;
           if (isTypo) {
             baseXp = TYPO_PR_BASE_XP_CAP;
             label = 'Minor typo PR merged (capped)';
@@ -550,7 +598,7 @@ export class ProgressionEngine {
           evidenceType = 'pr_merge';
         } else if (action.action === 'full_quest_green') {
           if (!action.ciPassed) return reject('ci_not_green');
-          if (!passesEntropy(action.logicalHunks, action.hasNewPassingTest)) {
+          if (!passesEntropy(action.logicalHunks, action.hasNewPassingTest, true)) {
             return reject('insufficient_entropy');
           }
           baseXp = 300;
@@ -579,8 +627,7 @@ export class ProgressionEngine {
       case 'warding': {
         const treeKey = `${action.repoId}:${action.action}`;
         if ('treeHash' in action && action.treeHash) {
-          const prevHash = this.seenTreeHashes.get(treeKey);
-          if (prevHash && prevHash === action.treeHash) {
+          if (this.seenTreeHashes.get(treeKey)?.has(action.treeHash)) {
             return reject('unchanged_tree_hash');
           }
         }
@@ -788,7 +835,7 @@ export class ProgressionEngine {
       this.dailySecretFixCounts.set(dayKey, (this.dailySecretFixCounts.get(dayKey) ?? 0) + 1);
     }
     if (action.skillId === 'warding' && 'treeHash' in action && action.treeHash) {
-      this.seenTreeHashes.set(`${action.repoId}:${action.action}`, action.treeHash);
+      this.recordTreeHash(`${action.repoId}:${action.action}`, action.treeHash);
     }
     if (action.skillId === 'alchemy' && action.action === 'compact_context') {
       this.compactionRunCounts.set(
@@ -824,6 +871,9 @@ export class ProgressionEngine {
         baseXp,
         bracketMultiplier: tierMult,
         extraMultiplier,
+        ...(action.skillId === 'warding' && 'treeHash' in action && action.treeHash
+          ? { treeHash: action.treeHash }
+          : {}),
         ...(guards.meta ?? {}),
       },
       ts,

@@ -2,7 +2,7 @@
 import { useVirtualizer } from '@tanstack/vue-virtual';
 import { type HighlighterCore, createHighlighterCore } from 'shiki/core';
 import { createJavaScriptRegexEngine } from 'shiki/engine/javascript';
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 interface DiffToken {
   content: string;
@@ -28,6 +28,17 @@ const props = withDefaults(
 const scrollEl = ref<HTMLElement | null>(null);
 const highlightedLines = ref<Map<number, DiffToken[]>>(new Map());
 const useHighlight = ref(true);
+const activeShikiTheme = ref<'vitesse-dark' | 'vitesse-light'>(readShikiTheme());
+let themeObserver: MutationObserver | null = null;
+
+function readShikiTheme(): 'vitesse-dark' | 'vitesse-light' {
+  if (typeof document === 'undefined') return 'vitesse-dark';
+  const root = document.documentElement;
+  if (root.getAttribute('data-theme') === 'parchment-light' || root.style.colorScheme === 'light') {
+    return 'vitesse-light';
+  }
+  return 'vitesse-dark';
+}
 
 const parsedLines = computed<DiffLine[]>(() => {
   if (!props.diff) return [];
@@ -76,7 +87,10 @@ async function highlightDiff(): Promise<void> {
   try {
     if (!highlighterPromise) {
       highlighterPromise = createHighlighterCore({
-        themes: [import('shiki/themes/vitesse-dark.mjs')],
+        themes: [
+          import('shiki/themes/vitesse-dark.mjs'),
+          import('shiki/themes/vitesse-light.mjs'),
+        ],
         langs: [import('shiki/langs/diff.mjs')],
         engine: createJavaScriptRegexEngine(),
       });
@@ -85,7 +99,7 @@ async function highlightDiff(): Promise<void> {
     if (!highlighter) return;
     const { tokens } = highlighter.codeToTokens(props.diff, {
       lang: 'diff',
-      theme: 'vitesse-dark',
+      theme: activeShikiTheme.value,
     });
     const map = new Map<number, DiffToken[]>();
     for (let i = 0; i < tokens.length; i++) {
@@ -104,8 +118,27 @@ async function highlightDiff(): Promise<void> {
   }
 }
 
-onMounted(() => void highlightDiff());
-watch(() => props.diff, () => void highlightDiff());
+onMounted(() => {
+  activeShikiTheme.value = readShikiTheme();
+  void highlightDiff();
+  if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+    themeObserver = new MutationObserver(() => {
+      const next = readShikiTheme();
+      if (next !== activeShikiTheme.value) {
+        activeShikiTheme.value = next;
+      }
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'style'],
+    });
+  }
+});
+onBeforeUnmount(() => {
+  themeObserver?.disconnect();
+  themeObserver = null;
+});
+watch([() => props.diff, activeShikiTheme], () => void highlightDiff());
 
 function rowBg(kind: DiffLine['kind']): string {
   if (kind === 'add') return 'rgba(62, 155, 110, 0.14)';

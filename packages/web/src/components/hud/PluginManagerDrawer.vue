@@ -1,15 +1,29 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import type { PluginCategory } from '@gridstone/core';
+import type { PluginView } from '../../api/client';
 import { t } from '../../i18n/stealth';
 import { BUILTIN_PLUGINS, PLUGIN_CATEGORIES } from '../../plugins/catalog';
+
+interface DisplayPlugin {
+  id: string;
+  name: string;
+  description: string;
+  category: PluginCategory;
+  source: 'builtin' | 'third-party';
+  defaultEnabled: boolean;
+  stealthHidden: boolean;
+  revokedPermissions: string[];
+}
 
 const props = withDefaults(
   defineProps<{
     enabledMap: Record<string, boolean>;
+    plugins?: readonly PluginView[];
     stealth?: boolean;
   }>(),
   {
+    plugins: () => [],
     stealth: false,
   },
 );
@@ -22,32 +36,54 @@ const emit = defineEmits<{
 const search = ref('');
 const selectedCategory = ref<PluginCategory | 'all'>('all');
 
-function displayPluginName(plugin: (typeof BUILTIN_PLUGINS)[number]): string {
-  if (props.stealth && plugin.stealthHidden) {
-    return t(`plugin.${plugin.id}.name` as Parameters<typeof t>[0], true);
+const catalogPlugins = computed<DisplayPlugin[]>(() => {
+  if (props.plugins.length > 0) {
+    return props.plugins.map((p) => {
+      const builtin = BUILTIN_PLUGINS.find((b) => b.id === p.id);
+      const name =
+        props.stealth && builtin?.stealthName ? builtin.stealthName : p.name;
+      const description =
+        props.stealth && builtin?.stealthDescription
+          ? builtin.stealthDescription
+          : p.description;
+      return {
+        id: p.id,
+        name,
+        description,
+        category: p.category as PluginCategory,
+        source: p.source,
+        defaultEnabled: p.enabled,
+        stealthHidden: p.stealthHidden,
+        revokedPermissions: p.revokedPermissions,
+      };
+    });
   }
-  return props.stealth ? (plugin.stealthName ?? plugin.name) : plugin.name;
-}
+  return BUILTIN_PLUGINS.map((p) => ({
+    id: p.id,
+    name: props.stealth ? (p.stealthName ?? p.name) : p.name,
+    description: props.stealth ? (p.stealthDescription ?? p.description) : p.description,
+    category: p.category,
+    source: 'builtin',
+    defaultEnabled: p.defaultEnabled,
+    stealthHidden: p.stealthHidden,
+    revokedPermissions: [],
+  }));
+});
 
-function displayPluginDesc(plugin: (typeof BUILTIN_PLUGINS)[number]): string {
-  if (props.stealth && plugin.stealthHidden) {
-    return t(`plugin.${plugin.id}.desc` as Parameters<typeof t>[0], true);
-  }
-  return props.stealth ? (plugin.stealthDescription ?? plugin.description) : plugin.description;
-}
+const visiblePlugins = computed(() =>
+  props.stealth ? catalogPlugins.value.filter((p) => !p.stealthHidden) : catalogPlugins.value,
+);
 
 const filteredPlugins = computed(() => {
   const query = search.value.trim().toLowerCase();
-  return BUILTIN_PLUGINS.filter((plugin) => {
+  return visiblePlugins.value.filter((plugin) => {
     if (selectedCategory.value !== 'all' && plugin.category !== selectedCategory.value) {
       return false;
     }
-    const displayName = displayPluginName(plugin);
-    const displayDesc = displayPluginDesc(plugin);
     if (!query) return true;
     return (
-      displayName.toLowerCase().includes(query) ||
-      displayDesc.toLowerCase().includes(query) ||
+      plugin.name.toLowerCase().includes(query) ||
+      plugin.description.toLowerCase().includes(query) ||
       plugin.category.toLowerCase().includes(query)
     );
   });
@@ -64,7 +100,7 @@ function handleToggle(id: string, defaultEnabled: boolean) {
 }
 
 const enabledCount = computed(
-  () => BUILTIN_PLUGINS.filter((p) => isPluginEnabled(p.id, p.defaultEnabled)).length,
+  () => visiblePlugins.value.filter((p) => isPluginEnabled(p.id, p.defaultEnabled)).length,
 );
 </script>
 
@@ -84,7 +120,7 @@ const enabledCount = computed(
           {{ t('hud.plugins', props.stealth) }}
         </h2>
         <p class="text-[11px] tabular-nums" style="color: var(--gs-text-muted)">
-          {{ enabledCount }} / {{ BUILTIN_PLUGINS.length }} active · toggles apply live
+          {{ enabledCount }} / {{ visiblePlugins.length }} active · toggles apply live
         </p>
       </div>
     </header>
@@ -124,7 +160,7 @@ const enabledCount = computed(
       </button>
     </div>
 
-    <!-- 12 Built-In Plugins -->
+    <!-- Built-In & Third-Party Plugins -->
     <div class="space-y-2 max-h-[420px] overflow-y-auto pr-0.5">
       <div
         v-for="plugin in filteredPlugins"
@@ -137,7 +173,7 @@ const enabledCount = computed(
       >
         <div class="min-w-0 flex-1 space-y-1">
           <div class="flex items-center gap-1.5 flex-wrap">
-            <span class="text-xs font-semibold">{{ displayPluginName(plugin) }}</span>
+            <span class="text-xs font-semibold">{{ plugin.name }}</span>
             <span
               class="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded border"
               style="
@@ -146,6 +182,27 @@ const enabledCount = computed(
               "
             >
               {{ plugin.category }}
+            </span>
+            <span
+              v-if="plugin.source === 'third-party'"
+              class="text-[10px] px-1.5 py-0.5 rounded border"
+              style="
+                border-color: var(--gs-info);
+                color: var(--gs-info);
+              "
+            >
+              3rd-party
+            </span>
+            <span
+              v-if="plugin.revokedPermissions.length > 0"
+              class="text-[10px] px-1.5 py-0.5 rounded border"
+              style="
+                border-color: var(--gs-warning);
+                color: var(--gs-warning);
+              "
+              :title="`Revoked in local-only mode: ${plugin.revokedPermissions.join(', ')}`"
+            >
+              {{ props.stealth ? 'Egress revoked' : 'Ironman-revoked' }}
             </span>
             <span
               v-if="plugin.stealthHidden"
@@ -159,7 +216,7 @@ const enabledCount = computed(
             </span>
           </div>
           <p class="text-[11px] leading-snug" style="color: var(--gs-text-secondary)">
-            {{ displayPluginDesc(plugin) }}
+            {{ plugin.description }}
           </p>
         </div>
 
@@ -167,7 +224,7 @@ const enabledCount = computed(
           type="button"
           role="switch"
           :aria-checked="isPluginEnabled(plugin.id, plugin.defaultEnabled)"
-          :aria-label="`Toggle ${displayPluginName(plugin)}`"
+          :aria-label="`Toggle ${plugin.name}`"
           class="relative inline-flex h-5 w-9 shrink-0 rounded-full border transition-colors cursor-pointer mt-0.5"
           :style="{
             backgroundColor: isPluginEnabled(plugin.id, plugin.defaultEnabled)
@@ -183,7 +240,7 @@ const enabledCount = computed(
             class="inline-block h-3.5 w-3.5 rounded-full transition-transform my-auto"
             :style="{
               backgroundColor: isPluginEnabled(plugin.id, plugin.defaultEnabled)
-                ? 'var(--gs-bg-canvas)'
+                ? 'var(--gs-text-on-accent)'
                 : 'var(--gs-text-muted)',
               transform: isPluginEnabled(plugin.id, plugin.defaultEnabled)
                 ? 'translateX(17px)'

@@ -2,7 +2,7 @@
 import type { ApprovalMode, IronmanMode, RuntimeId, WorktreeMode } from '@gridstone/core';
 import { reactive, ref } from 'vue';
 import { apiClient } from '../../api/client';
-import { STEALTH_DICTIONARY, type StealthKey, t } from '../../i18n/stealth';
+import { STEALTH_DICTIONARY, type StealthKey, isStealthClean, t } from '../../i18n/stealth';
 import { SKILL_IDS } from '../../plugins/catalog';
 import { useGridstoneStore } from '../../stores/gridstone';
 
@@ -123,7 +123,7 @@ async function launchFromPreset(bpId: string): Promise<void> {
       <button
         type="button"
         class="px-3.5 py-1.5 rounded-[6px] text-[12px] font-semibold cursor-pointer"
-        style="background: var(--gs-accent-primary); color: #0D0F12;"
+        style="background: var(--gs-accent-primary); color: var(--gs-text-on-accent);"
         @click="showForm = !showForm"
       >
         {{ showForm ? 'Close' : '+ New Preset' }}
@@ -207,6 +207,29 @@ async function launchFromPreset(bpId: string): Promise<void> {
           <option value="standard">{{ store.stealthMode ? 'Local-Only' : 'Ironman (local-only)' }}</option>
           <option value="hardcore">{{ store.stealthMode ? 'Strict Local-Only' : 'Hardcore Ironman' }}</option>
         </select>
+        <select
+          v-model="form.approvalMode"
+          aria-label="Approval mode"
+          class="rounded border px-3 py-2 text-[12.5px] outline-none"
+          style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
+        >
+          <option value="plan">plan (approve plan first)</option>
+          <option value="ask">ask (approve commands)</option>
+          <option value="accept_edits">accept_edits (auto-accept file edits)</option>
+          <option value="yolo">yolo (autonomous)</option>
+        </select>
+        <label class="flex items-center gap-2 rounded border px-3 py-2 text-[12.5px]" style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-secondary);">
+          <span class="shrink-0">Budget ($)</span>
+          <input
+            v-model.number="form.budgetUsd"
+            type="number"
+            min="0"
+            step="0.5"
+            aria-label="Budget ceiling in USD"
+            class="w-full bg-transparent font-mono tabular-nums outline-none"
+            style="color: var(--gs-text-primary);"
+          />
+        </label>
       </div>
 
       <div class="space-y-1.5">
@@ -236,7 +259,7 @@ async function launchFromPreset(bpId: string): Promise<void> {
           type="button"
           :disabled="busy || !form.name.trim()"
           class="px-4 py-1.5 rounded-[6px] text-[12.5px] font-semibold cursor-pointer disabled:opacity-50"
-          style="background: var(--gs-accent-primary); color: #0D0F12;"
+          style="background: var(--gs-accent-primary); color: var(--gs-text-on-accent);"
           @click="savePreset"
         >
           Save Loadout
@@ -283,7 +306,13 @@ async function launchFromPreset(bpId: string): Promise<void> {
         <div class="flex items-start justify-between gap-2">
           <div>
             <div class="text-[14px] font-semibold" style="color: var(--gs-text-primary);">{{ bp.name }}</div>
-            <p class="text-[12px]" style="color: var(--gs-text-muted);">{{ bp.description || 'Reusable launch loadout' }}</p>
+            <p class="text-[12px]" style="color: var(--gs-text-muted);">
+              {{
+                store.stealthMode && bp.description && !isStealthClean(bp.description)
+                  ? 'Reusable launch loadout'
+                  : bp.description || 'Reusable launch loadout'
+              }}
+            </p>
           </div>
           <span
             v-if="bp.ironmanMode !== 'none'"
@@ -314,7 +343,7 @@ async function launchFromPreset(bpId: string): Promise<void> {
           <button
             type="button"
             class="px-3 py-1 rounded-[6px] text-[12px] font-semibold cursor-pointer"
-            style="background: var(--gs-accent-primary); color: #0D0F12;"
+            style="background: var(--gs-accent-primary); color: var(--gs-text-on-accent);"
             @click="launchFromPreset(bp.id)"
           >
             Launch

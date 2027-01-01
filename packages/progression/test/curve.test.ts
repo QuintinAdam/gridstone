@@ -5,9 +5,11 @@ import {
   MAX_LEVEL,
   MAX_SKILL_XP,
   MAX_TOTAL_LEVEL,
+  MAX_VIRTUAL_LEVEL,
   bracketForLevel,
   bracketMultiplier,
   buildSkillProgress,
+  clampSkillXp,
   computeTotalLevel,
   computeTotalXp,
   estimateDaysToLevel,
@@ -106,5 +108,19 @@ describe('OSRS 1-99 XP curve', () => {
     expect(rcDays!).toBeGreaterThan(standardDays!);
     expect(estimateDaysToLevel(xpForLevel(50), 50, 1_000, 'smithing')).toBe(0);
     expect(estimateDaysToLevel(0, 50, 0, 'smithing')).toBeNull();
+    expect(estimateDaysToLevel(0, 99, 1, 'smithing')).toBeNull();
+  });
+
+  it('handles +Infinity, -Infinity, NaN, and bounds xpForLevel at MAX_VIRTUAL_LEVEL', () => {
+    expect(levelForXp(Number.POSITIVE_INFINITY)).toBe(MAX_LEVEL);
+    expect(levelForXp(Number.NEGATIVE_INFINITY)).toBe(1);
+    expect(levelForXp(Number.NaN)).toBe(1);
+    expect(clampSkillXp(Number.POSITIVE_INFINITY)).toBe(MAX_SKILL_XP);
+    expect(clampSkillXp(Number.NEGATIVE_INFINITY)).toBe(0);
+    expect(clampSkillXp(Number.NaN)).toBe(0);
+    expect(xpForLevel(1e9)).toBe(xpForLevel(MAX_VIRTUAL_LEVEL));
+    expect(xpForLevel(Number.POSITIVE_INFINITY)).toBe(xpForLevel(MAX_VIRTUAL_LEVEL));
+    expect(xpForLevel(Number.NEGATIVE_INFINITY)).toBe(0);
+    expect(xpForLevel(Number.NaN)).toBe(0);
   });
 });

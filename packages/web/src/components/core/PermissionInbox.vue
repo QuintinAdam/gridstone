@@ -150,7 +150,7 @@ function formatDetailArgv(detail: Record<string, unknown>): string | null {
           type="button"
           :disabled="busyId === perm.id"
           class="px-3 py-1 rounded-[6px] text-[12px] font-semibold cursor-pointer disabled:opacity-50"
-          style="background: var(--gs-accent-primary); color: #0D0F12;"
+          style="background: var(--gs-accent-primary); color: var(--gs-text-on-accent);"
           @click="submit(perm.id, 'allow_once')"
         >
           {{ perm.category === 'plan_approval' ? 'Approve Plan' : 'Approve Once' }}

@@ -183,7 +183,7 @@ function formatTime(ts: number): string {
       v-if="!stickToBottom && filteredLines.length > 0"
       type="button"
       class="absolute bottom-3 right-4 px-3 py-1 rounded-full text-[11.5px] font-medium border shadow-lg cursor-pointer"
-      style="background: var(--gs-accent-primary); color: #0D0F12; border-color: var(--gs-accent-hover);"
+      style="background: var(--gs-accent-primary); color: var(--gs-text-on-accent); border-color: var(--gs-accent-hover);"
       @click="jumpToLive"
     >
       ↓ Jump to live

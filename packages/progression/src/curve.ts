@@ -4,6 +4,7 @@ export { SKILL_IDS };
 export type { MasteryBracket, SkillId, SkillProgress };
 
 export const MAX_LEVEL = 99;
+export const MAX_VIRTUAL_LEVEL = 126;
 export const MAX_SKILL_XP = 200_000_000;
 export const MAX_TOTAL_LEVEL = MAX_LEVEL * SKILL_IDS.length; // 792
 
@@ -90,8 +91,11 @@ const XP_BY_LEVEL: readonly number[] = (() => {
 })();
 
 export function xpForLevel(level: number): number {
-  if (!Number.isFinite(level) || level <= 1) return 0;
-  const intLevel = Math.floor(level);
+  if (Number.isNaN(level) || level <= 1) return 0;
+  if (level === Number.POSITIVE_INFINITY) {
+    return computeXpForLevel(MAX_VIRTUAL_LEVEL);
+  }
+  const intLevel = Math.min(Math.floor(level), MAX_VIRTUAL_LEVEL);
   if (intLevel <= MAX_LEVEL) {
     return XP_BY_LEVEL[intLevel] ?? 0;
   }
@@ -99,7 +103,8 @@ export function xpForLevel(level: number): number {
 }
 
 export function levelForXp(xp: number): number {
-  if (!Number.isFinite(xp) || xp <= 0) return 1;
+  if (Number.isNaN(xp) || xp <= 0) return 1;
+  if (xp === Number.POSITIVE_INFINITY) return MAX_LEVEL;
   const safeXp = Math.min(Math.floor(xp), MAX_SKILL_XP);
   let low = 1;
   let high = MAX_LEVEL;
@@ -115,7 +120,8 @@ export function levelForXp(xp: number): number {
 }
 
 export function clampSkillXp(xp: number): number {
-  if (!Number.isFinite(xp) || xp <= 0) return 0;
+  if (Number.isNaN(xp) || xp <= 0) return 0;
+  if (xp === Number.POSITIVE_INFINITY) return MAX_SKILL_XP;
   return Math.min(Math.floor(xp), MAX_SKILL_XP);
 }
 
@@ -217,7 +223,7 @@ export function computeTotalXp(skills: ReadonlyArray<Pick<SkillProgress, 'xp'>>)
 /**
  * Estimates days needed to reach `targetLevel` from `currentXp` given an
  * average daily base XP rate (before Mastery Bracket multiplier).
- * Returns 0 if already at/above target, or null if rate <= 0.
+ * Returns 0 if already at/above target, or null if rate <= 0 or horizon exceeds maxDays.
  */
 export function estimateDaysToLevel(
   currentXp: number,
@@ -250,5 +256,6 @@ export function estimateDaysToLevel(
       xp = nextThreshold;
     }
   }
+  if (xp < targetXp) return null;
   return Math.ceil(days);
 }

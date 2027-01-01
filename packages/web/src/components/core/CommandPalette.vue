@@ -210,13 +210,27 @@ function onKeyDown(ev: KeyboardEvent): void {
     emit('close');
   } else if (ev.key === 'ArrowDown') {
     ev.preventDefault();
-    selectedIndex.value = Math.min(filteredItems.value.length - 1, selectedIndex.value + 1);
+    const len = filteredItems.value.length;
+    if (len === 0) {
+      selectedIndex.value = -1;
+    } else {
+      selectedIndex.value =
+        selectedIndex.value < 0 ? 0 : (selectedIndex.value + 1) % len;
+    }
   } else if (ev.key === 'ArrowUp') {
     ev.preventDefault();
-    selectedIndex.value = Math.max(0, selectedIndex.value - 1);
+    const len = filteredItems.value.length;
+    if (len === 0) {
+      selectedIndex.value = -1;
+    } else {
+      selectedIndex.value =
+        selectedIndex.value <= 0 ? len - 1 : selectedIndex.value - 1;
+    }
   } else if (ev.key === 'Enter') {
     ev.preventDefault();
-    executeItem(filteredItems.value[selectedIndex.value]);
+    if (filteredItems.value.length > 0 && selectedIndex.value >= 0) {
+      executeItem(filteredItems.value[selectedIndex.value]);
+    }
   }
 }
 

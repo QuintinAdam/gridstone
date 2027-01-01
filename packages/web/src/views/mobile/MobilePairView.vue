@@ -173,7 +173,7 @@ onMounted(() => {
           style="
             background-color: var(--gs-accent-primary);
             border-color: var(--gs-accent-primary);
-            color: var(--gs-bg-canvas);
+            color: var(--gs-text-on-accent);
           "
         >
           Connect Device

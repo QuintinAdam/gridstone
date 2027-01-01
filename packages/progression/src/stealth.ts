@@ -1,5 +1,5 @@
 export const FORBIDDEN_IN_STEALTH_REGEX =
-  /xp\b|slayer|clue trail|ironman|quest|collection log|runecraft|warding|smithing|alchemy|level \d+/i;
+  /xp\b|slayer|clue trail|ironman|\bquests?\b|collection log|runecraft|warding|smithing|alchemy|level \d+|masterwork|\bbronze\b|\bmithril\b|\badamant\b|\brune\b|\blvl\s+\d+\b|\bboss\b|\bguild\b|bank preset|\bforge\b/i;
 
 export interface StealthEntry {
   default: string;

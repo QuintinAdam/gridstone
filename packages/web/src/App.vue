@@ -92,7 +92,10 @@ const pairingError = ref<string | null>(null);
 const pairingQr = ref<string | null>(null);
 const pairingUrl = ref<string | null>(null);
 const pairingExpiresInSec = ref(60);
+const pairingScope = ref<'mobile' | 'readonly'>('mobile');
 const pairedDevices = ref<PairedDevice[]>([]);
+const mobileLaunchError = ref<string | null>(null);
+const desktopCleanups: Array<() => void> = [];
 
 // Plugin enabled map (initialized from catalog defaults, hydrated from store)
 const enabledPlugins = ref<Record<string, boolean>>(getDefaultEnabledPlugins());
@@ -390,26 +393,31 @@ async function launchBankPreset(bankPresetId: string): Promise<void> {
     void router.push('/add-repo');
     return;
   }
-  const run = await store.launchRun({
-    repoId,
-    bankPresetId: bp.id,
-    prompt: `Launch ${bp.name}`,
-  });
-  openRun(run.id);
+  try {
+    const run = await store.launchRun({
+      repoId,
+      bankPresetId: bp.id,
+      prompt: `Launch ${bp.name}`,
+    });
+    openRun(run.id);
+  } catch (err) {
+    store.errorMessage = err instanceof Error ? err.message : 'Unable to launch preset.';
+  }
 }
 
 // Pairing modal actions
 async function openPairingModal(): Promise<void> {
   pairingOpen.value = true;
-  await refreshPairingData();
+  await refreshPairingData(pairingScope.value);
 }
 
-async function refreshPairingData(): Promise<void> {
+async function refreshPairingData(scope: 'mobile' | 'readonly' = pairingScope.value): Promise<void> {
+  pairingScope.value = scope;
   pairingLoading.value = true;
   pairingError.value = null;
   try {
     const [pairRes, devicesRes] = await Promise.all([
-      apiClient.createPairingCode(),
+      apiClient.createPairingCode(scope),
       apiClient.listDevices(),
     ]);
     pairingQr.value = pairRes.qrDataUrl;
@@ -450,6 +458,7 @@ async function createIssueTask(): Promise<void> {
   const repoId = selectedRepoId.value ?? store.repos[0]?.id;
   if (!title || !repoId) return;
   creatingIssue.value = true;
+  store.errorMessage = null;
   try {
     const res = await apiClient.createSlayerTask({
       repoId,
@@ -460,25 +469,32 @@ async function createIssueTask(): Promise<void> {
     store.slayerTasks.unshift(res.task);
     newIssueTitle.value = '';
     newIssueRef.value = '';
+  } catch (err) {
+    store.errorMessage = err instanceof Error ? err.message : 'Unable to create issue item.';
   } finally {
     creatingIssue.value = false;
   }
 }
 
 async function handleSlayerLaunch(task: SlayerTask): Promise<void> {
+  store.errorMessage = null;
   try {
     await apiClient.transitionSlayerTask(task.id, 'accept');
     task.status = 'active';
   } catch {
     // Continue to launch run even if already accepted
   }
-  const run = await store.launchRun({
-    repoId: task.repoId,
-    presetId: 'slayer-task',
-    title: task.title,
-    prompt: `Resolve issue: ${task.title}${task.sourceRef ? ` (${task.sourceRef})` : ''}`,
-  });
-  openRun(run.id);
+  try {
+    const run = await store.launchRun({
+      repoId: task.repoId,
+      presetId: 'slayer-task',
+      title: task.title,
+      prompt: `Resolve issue: ${task.title}${task.sourceRef ? ` (${task.sourceRef})` : ''}`,
+    });
+    openRun(run.id);
+  } catch (err) {
+    store.errorMessage = err instanceof Error ? err.message : 'Unable to launch issue fix run.';
+  }
 }
 
 async function handleSlayerDefer(task: SlayerTask): Promise<void> {
@@ -528,24 +544,41 @@ async function handleClueApproveFix(note: string): Promise<void> {
   clueTrail.editsUnlocked = true;
   const repoId = selectedRepoId.value ?? store.repos[0]?.id;
   if (!repoId) return;
-  const run = await store.launchRun({
-    repoId,
-    presetId: 'clue-trail',
-    title: clueTrail.title,
-    prompt: `Apply verified root-cause fix: ${clueTrail.verifiedRootCause ?? clueTrail.title}\n\nPlan: ${note}`,
-  });
-  openRun(run.id);
+  store.errorMessage = null;
+  try {
+    const run = await store.launchRun({
+      repoId,
+      presetId: 'clue-trail',
+      title: clueTrail.title,
+      prompt: `Apply verified root-cause fix: ${clueTrail.verifiedRootCause ?? clueTrail.title}\n\nPlan: ${note}`,
+    });
+    openRun(run.id);
+  } catch (err) {
+    store.errorMessage = err instanceof Error ? err.message : 'Unable to launch investigation fix run.';
+  }
 }
 
 // Mobile actions
-async function handleMobileLaunch(payload: { prompt: string; presetId: string }): Promise<void> {
-  const repoId = store.repos[0]?.id;
-  if (!repoId) return;
-  await store.launchRun({
-    repoId,
-    presetId: payload.presetId,
-    prompt: payload.prompt,
-  });
+async function handleMobileLaunch(payload: {
+  repoId: string;
+  prompt: string;
+  presetId: string;
+}): Promise<void> {
+  mobileLaunchError.value = null;
+  const repoId = payload.repoId || store.repos[0]?.id;
+  if (!repoId) {
+    mobileLaunchError.value = 'No repository registered yet.';
+    return;
+  }
+  try {
+    await store.launchRun({
+      repoId,
+      presetId: payload.presetId,
+      prompt: payload.prompt,
+    });
+  } catch (err) {
+    mobileLaunchError.value = err instanceof Error ? err.message : 'Unable to launch run.';
+  }
 }
 
 // Keyboard shortcuts: Cmd+K, Cmd+Shift+S, Escape, j/k run traversal
@@ -598,6 +631,9 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
     paletteOpen.value ||
     collectionOpen.value ||
     pairingOpen.value ||
+    rightDrawerOpen.value ||
+    ironmanPopoverOpen.value ||
+    (activeSection.value !== 'dashboard' && activeSection.value !== 'runs') ||
     isEditableTarget(event.target)
   ) {
     return;
@@ -621,6 +657,23 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
 onMounted(async () => {
   window.addEventListener('keydown', handleGlobalKeydown);
 
+  const desktop = typeof window !== 'undefined' ? window.gridstoneDesktop : undefined;
+  if (desktop) {
+    desktopCleanups.push(
+      desktop.onNavigate((targetRoute) => {
+        if (typeof targetRoute === 'string' && targetRoute.startsWith('/')) {
+          void router.push(targetRoute);
+        }
+      }),
+      desktop.onToggleStealth(() => {
+        void toggleStealthSynced();
+      }),
+      desktop.onOpenCommandPalette(() => {
+        paletteOpen.value = !paletteOpen.value;
+      }),
+    );
+  }
+
   // Check if mobile pairing already saved a bearer token
   if (typeof window !== 'undefined') {
     try {
@@ -631,6 +684,11 @@ onMounted(async () => {
     } catch {
       // Ignore storage access errors
     }
+  }
+
+  if (isMobilePair.value) {
+    bootstrapped.value = true;
+    return;
   }
 
   await store.bootstrap();
@@ -654,6 +712,10 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleGlobalKeydown);
+  while (desktopCleanups.length > 0) {
+    const cleanup = desktopCleanups.pop();
+    cleanup?.();
+  }
   store.disconnectWebSocket();
 });
 
@@ -681,13 +743,16 @@ const ironmanBadgeLabel = computed(() => {
       v-model:active-tab="mobileTab"
       :pending-permissions="store.pendingPermissions"
       :runs="store.runs"
+      :repos="store.repos"
       :skills="store.skills"
       :stealth="effectiveStealth"
       :connected="store.connected"
+      :launch-error="mobileLaunchError"
       @approve-permission="(id) => void store.decidePermission(id, 'allow_once')"
       @deny-permission="(id) => void store.decidePermission(id, 'deny')"
-      @open-run="(id) => openRun(id)"
+      @open-run="(id) => void store.selectRun(id)"
       @launch-run="handleMobileLaunch"
+      @clear-launch-error="mobileLaunchError = null"
       @toggle-stealth="() => void toggleStealthSynced()"
     />
   </template>
@@ -731,7 +796,7 @@ const ironmanBadgeLabel = computed(() => {
           <span
             v-if="store.pendingCount > 0"
             class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold tabular-nums shrink-0"
-            style="background-color: var(--gs-warning); color: #0D0F12;"
+            style="background-color: var(--gs-warning); color: var(--gs-text-on-accent);"
           >
             {{ store.pendingCount }}
           </span>
@@ -770,7 +835,7 @@ const ironmanBadgeLabel = computed(() => {
               <IronmanToggle
                 :model-value="store.settings.ironmanMode"
                 :stealth="effectiveStealth"
-                :streak-count="store.slayerStreak"
+                :streak-count="store.ironmanStreak"
                 @change="handleIronmanChange"
               />
             </div>
@@ -1048,7 +1113,7 @@ const ironmanBadgeLabel = computed(() => {
                 type="submit"
                 :disabled="creatingIssue || !newIssueTitle.trim() || store.repos.length === 0"
                 class="px-3.5 py-1.5 rounded text-[12px] font-semibold cursor-pointer disabled:opacity-50"
-                style="background-color: var(--gs-accent-primary); color: #0D0F12;"
+                style="background-color: var(--gs-accent-primary); color: var(--gs-text-on-accent);"
               >
                 Add Item
               </button>
@@ -1093,6 +1158,7 @@ const ironmanBadgeLabel = computed(() => {
           <div v-else-if="activeSection === 'plugins'" class="p-6 max-w-3xl mx-auto space-y-4">
             <PluginManagerDrawer
               :enabled-map="enabledPlugins"
+              :plugins="store.plugins"
               :stealth="effectiveStealth"
               @toggle="handlePluginToggle"
             />
@@ -1191,6 +1257,7 @@ const ironmanBadgeLabel = computed(() => {
             <PluginManagerDrawer
               v-else-if="rightDrawerTab === 'plugins'"
               :enabled-map="enabledPlugins"
+              :plugins="store.plugins"
               :stealth="effectiveStealth"
               @toggle="handlePluginToggle"
             />
@@ -1235,8 +1302,10 @@ const ironmanBadgeLabel = computed(() => {
       :devices="pairedDevices"
       :loading="pairingLoading"
       :error="pairingError"
+      :scope="pairingScope"
       @close="pairingOpen = false"
-      @refresh="refreshPairingData"
+      @refresh="(scope) => void refreshPairingData(scope)"
+      @update:scope="(scope) => (pairingScope = scope)"
       @revoke="revokePairedDevice"
     />
 

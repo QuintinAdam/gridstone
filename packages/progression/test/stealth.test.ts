@@ -32,9 +32,13 @@ describe('Stealth Mode dictionary & zero-leakage gate', () => {
     expect(t('mode.ironman.hardcore', { stealth: true })).toBe('Local-Only (Strict Streak)');
   });
 
-  it('detects forbidden terms in assertStealthSafe', () => {
+  it('detects forbidden terms in assertStealthSafe without false-positives on request/question', () => {
     expect(() => assertStealthSafe('Earned 400 XP on Slayer Task')).toThrow();
     expect(() => assertStealthSafe('Reached Level 42 in Runecrafting')).toThrow();
+    expect(() => assertStealthSafe('Reached lvl 99 in Masterwork tier')).toThrow();
+    expect(() => assertStealthSafe('Bronze mithril adamant rune guild forge boss')).toThrow();
+    expect(() => assertStealthSafe('Open bank preset now')).toThrow();
+    expect(() => assertStealthSafe('Pull request question answered cleanly.')).not.toThrow();
     expect(() => assertStealthSafe('Standard Pipeline passed all checks.')).not.toThrow();
   });
 });

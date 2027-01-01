@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { IronmanMode, RuntimeId } from '@gridstone/core';
 import { computed, ref, watch } from 'vue';
+import { apiClient } from '../../api/client';
 import PermissionInbox from '../../components/core/PermissionInbox.vue';
 import CoachingPill from '../../components/hud/CoachingPill.vue';
 import { STEALTH_DICTIONARY, type StealthKey, t } from '../../i18n/stealth';
@@ -41,6 +42,22 @@ const launchPrompt = ref<string>('');
 const launchIronman = ref<IronmanMode>('none');
 const launching = ref(false);
 const launchError = ref<string | null>(null);
+const seedingDemo = ref(false);
+const demoError = ref<string | null>(null);
+
+async function handleTryDemo(): Promise<void> {
+  if (seedingDemo.value) return;
+  seedingDemo.value = true;
+  demoError.value = null;
+  try {
+    await apiClient.seedDemo();
+    await store.bootstrap();
+  } catch (err) {
+    demoError.value = (err as Error).message;
+  } finally {
+    seedingDemo.value = false;
+  }
+}
 
 const IRONMAN_RANK: Record<IronmanMode, number> = {
   none: 0,
@@ -200,10 +217,19 @@ function toggleIronman(): void {
         <button
           type="button"
           class="px-4 py-2 rounded-[6px] text-[12.5px] font-semibold cursor-pointer"
-          style="background: var(--gs-accent-primary); color: #0D0F12;"
+          style="background: var(--gs-accent-primary); color: var(--gs-text-on-accent);"
           @click="emit('openAddRepo')"
         >
           + Add Your First Repo
+        </button>
+        <button
+          type="button"
+          :disabled="seedingDemo"
+          class="px-4 py-2 rounded-[6px] border text-[12.5px] font-medium cursor-pointer disabled:opacity-50"
+          style="border-color: var(--gs-border-gold); color: var(--gs-accent-primary); background: var(--gs-accent-tint);"
+          @click="handleTryDemo"
+        >
+          {{ seedingDemo ? 'Loading Demo…' : 'Try Interactive Demo' }}
         </button>
         <button
           type="button"
@@ -212,6 +238,23 @@ function toggleIronman(): void {
           @click="emit('openRuntimes')"
         >
           Open Runtimes Hub
+        </button>
+      </div>
+
+      <div
+        v-if="demoError"
+        role="alert"
+        class="flex items-center justify-between gap-2 rounded border px-3 py-2 text-[12px]"
+        style="background: rgba(214, 90, 95, 0.12); border-color: var(--gs-danger); color: var(--gs-danger);"
+      >
+        <span>Failed to load demo data: {{ demoError }}</span>
+        <button
+          type="button"
+          class="text-[11px] px-1.5 py-0.5 rounded cursor-pointer hover:opacity-80 shrink-0"
+          aria-label="Dismiss demo error"
+          @click="demoError = null"
+        >
+          ✕
         </button>
       </div>
 
@@ -320,7 +363,7 @@ function toggleIronman(): void {
           type="button"
           :disabled="launching || !launchRepoId || !launchPrompt.trim()"
           class="px-4 py-2 rounded-[6px] text-[12.5px] font-semibold cursor-pointer disabled:opacity-50"
-          style="background: var(--gs-accent-primary); color: #0D0F12;"
+          style="background: var(--gs-accent-primary); color: var(--gs-text-on-accent);"
           @click="handleLaunch"
         >
           {{ launching ? 'Launching…' : 'Launch' }}

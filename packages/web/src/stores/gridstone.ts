@@ -117,6 +117,7 @@ export const useGridstoneStore = defineStore('gridstone', () => {
   );
   const slayerTasks = ref<SlayerTask[]>([]);
   const slayerStreak = ref<number>(0);
+  const ironmanStreak = ref<number>(0);
   const settings = ref<GridstoneSettings>({
     version: 1,
     theme: 'obsidian-stone',
@@ -225,6 +226,11 @@ export const useGridstoneStore = defineStore('gridstone', () => {
       collection.value = colRes;
       slayerTasks.value = slayerRes.tasks;
       slayerStreak.value = slayerRes.streak;
+      ironmanStreak.value =
+        typeof skillsRes.ironman?.streakCount === 'number' &&
+        Number.isFinite(skillsRes.ironman.streakCount)
+          ? skillsRes.ironman.streakCount
+          : 0;
       plugins.value = pluginsRes.plugins;
       settings.value = settingsRes.settings;
       stealthMode.value = settingsRes.settings.stealthMode;
@@ -476,6 +482,7 @@ export const useGridstoneStore = defineStore('gridstone', () => {
     collection,
     slayerTasks,
     slayerStreak,
+    ironmanStreak,
     settings,
     plugins,
     themes,

@@ -114,7 +114,24 @@ export function escapeXml(raw: string): string {
 }
 
 function formatNumber(value: number): string {
-  return Math.max(0, Math.floor(value)).toLocaleString('en-US');
+  const safe = Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+  return safe.toLocaleString('en-US');
+}
+
+function clampFinite(
+  value: number | undefined,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, value));
+}
+
+function truncateText(raw: string, maxChars: number): string {
+  const trimmed = raw.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${trimmed.slice(0, Math.max(1, maxChars - 1))}…`;
 }
 
 export function renderSkillCardSvg(input: SkillCardInput): string {
@@ -127,21 +144,25 @@ export function renderSkillCardSvg(input: SkillCardInput): string {
     const entry = bySkill.get(skillId);
     return {
       skillId,
-      level: Math.max(1, Math.min(99, Math.floor(entry?.level ?? 1))),
-      xp: Math.max(0, Math.floor(entry?.xp ?? 0)),
-      progressPct: Math.max(0, Math.min(100, entry?.progressPct ?? 0)),
+      level: Math.floor(clampFinite(entry?.level, 1, 99, 1)),
+      xp: Math.floor(clampFinite(entry?.xp, 0, Number.MAX_SAFE_INTEGER, 0)),
+      progressPct: clampFinite(entry?.progressPct, 0, 100, 0),
     };
   });
 
   const totalLevel = computeTotalLevel(orderedSkills);
   const totalXp = computeTotalXp(orderedSkills);
-  const collectionTotal = input.collectionTotal ?? TOTAL_COLLECTION_SLOTS;
-  const collectionUnlocked = Math.max(
-    0,
-    Math.min(collectionTotal, Math.floor(input.collectionUnlocked ?? 0)),
+  const collectionTotal = Math.floor(
+    clampFinite(input.collectionTotal, 1, Number.MAX_SAFE_INTEGER, TOTAL_COLLECTION_SLOTS),
   );
-  const handle = escapeXml(input.handle.trim() || 'engineer');
+  const collectionUnlocked = Math.floor(
+    clampFinite(input.collectionUnlocked, 0, collectionTotal, 0),
+  );
   const ironmanMode: IronmanMode = input.ironmanMode ?? 'none';
+  const maxHandleChars = ironmanMode === 'none' ? 34 : 20;
+  const rawHandle = input.handle.trim() || 'engineer';
+  const handle = escapeXml(truncateText(rawHandle, maxHandleChars));
+  const handleClipWidth = ironmanMode === 'none' ? 316 : 206;
 
   const titleText = escapeXml(t('card.title', { stealth }));
   const subtitleText = escapeXml(t('card.subtitle', { stealth }));
@@ -187,7 +208,9 @@ export function renderSkillCardSvg(input: SkillCardInput): string {
       const row = Math.floor(idx / 4);
       const x = startX + col * (cellWidth + gapX);
       const y = startY + row * (cellHeight + gapY);
-      const label = escapeXml(t(`skill.${skill.skillId}`, { stealth }));
+      const rawLabel = t(`skill.${skill.skillId}`, { stealth });
+      const label = escapeXml(rawLabel);
+      const labelFontSize = rawLabel.length > 16 ? '7' : rawLabel.length > 12 ? '8.2' : '9.5';
       const barWidth = 104;
       const fillWidth = Math.max(
         0,
@@ -196,11 +219,11 @@ export function renderSkillCardSvg(input: SkillCardInput): string {
       return `
     <g transform="translate(${x}, ${y})">
       <rect x="0" y="0" width="${cellWidth}" height="${cellHeight}" rx="5" fill="${palette.bgCanvas}" stroke="${palette.borderCell}" stroke-width="1"/>
-      <g transform="translate(7, 7) scale(0.68)">
+      <g transform="translate(6, 8) scale(0.6)">
         <path d="${SKILL_ICON_PATHS[skill.skillId]}" fill="none" stroke="${palette.accent}" stroke-width="1.8" stroke-linecap="square" stroke-linejoin="miter"/>
       </g>
-      <text x="28" y="19" font-size="9.5" font-weight="500" fill="${palette.textSecondary}">${label}</text>
-      <text x="112" y="21" font-size="13" font-weight="700" text-anchor="end" fill="${palette.textPrimary}">${skill.level}</text>
+      <text x="23" y="19" font-size="${labelFontSize}" font-weight="500" fill="${palette.textSecondary}" clip-path="url(#gs-skill-label-clip)">${label}</text>
+      <text x="113" y="21" font-size="12.5" font-weight="700" text-anchor="end" fill="${palette.textPrimary}">${skill.level}</text>
       <rect x="8" y="32" width="${barWidth}" height="4" rx="2" fill="${palette.barTrack}"/>
       <rect x="8" y="32" width="${fillWidth}" height="4" rx="2" fill="${palette.barFill}"/>
     </g>`;
@@ -212,6 +235,12 @@ export function renderSkillCardSvg(input: SkillCardInput): string {
     <pattern id="gs-grid" width="20" height="20" patternUnits="userSpaceOnUse">
       <path d="M 20 0 L 0 0 0 20" fill="none" stroke="${palette.gridLine}" stroke-width="1"/>
     </pattern>
+    <clipPath id="gs-handle-clip">
+      <rect x="58" y="14" width="${handleClipWidth}" height="24"/>
+    </clipPath>
+    <clipPath id="gs-skill-label-clip">
+      <rect x="23" y="4" width="72" height="24"/>
+    </clipPath>
   </defs>
   <rect x="0" y="0" width="520" height="220" rx="8" fill="${palette.bgCanvas}"/>
   <rect x="0" y="0" width="520" height="220" rx="8" fill="url(#gs-grid)"/>
@@ -221,7 +250,7 @@ export function renderSkillCardSvg(input: SkillCardInput): string {
     <path d="${GRIDSTONE_MARK_PATH}" fill="none" stroke="${palette.accent}" stroke-width="1.6" stroke-linejoin="miter"/>
   </g>
   <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif">
-    <text x="58" y="30" font-size="13" font-weight="700" letter-spacing="0.08em" fill="${palette.textPrimary}">${handle}</text>
+    <text x="58" y="30" font-size="13" font-weight="700" letter-spacing="0.08em" fill="${palette.textPrimary}" clip-path="url(#gs-handle-clip)">${handle}</text>
     <text x="58" y="45" font-size="9" font-weight="500" letter-spacing="0.1em" fill="${palette.textMuted}">${titleText} · ${subtitleText}</text>
     ${ironmanBadgeSvg}
     <text x="494" y="29" font-size="8.5" font-weight="600" letter-spacing="0.08em" text-anchor="end" fill="${palette.textMuted}">${totalLabel}</text>

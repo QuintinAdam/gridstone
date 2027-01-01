@@ -11,13 +11,14 @@
   --gs-border-gold: rgba(200, 155, 60, 0.34);
   --gs-text-primary: #ede6d6;
   --gs-text-secondary: #b5ac9b;
-  --gs-text-muted: #91897b;
-  --gs-text-faint: #7d7668;
+  --gs-text-muted: #9d9587;
+  --gs-text-faint: #978f81;
+  --gs-text-on-accent: #0d0f12;
   --gs-accent-primary: #c89b3c;
   --gs-accent-hover: #e0b85a;
   --gs-accent-tint: rgba(200, 155, 60, 0.12);
-  --gs-success: #3e9b6e;
-  --gs-danger: #d65a5f;
+  --gs-success: #44a677;
+  --gs-danger: #e26b70;
   --gs-danger-fill: #c74b50;
   --gs-warning: #d4943a;
   --gs-info: #6a96c4;

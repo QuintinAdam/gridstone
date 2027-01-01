@@ -124,7 +124,7 @@ const lines = computed<PlanLine[]>(() => {
           type="button"
           :disabled="busy"
           class="px-3 py-1.5 rounded-[6px] text-[12px] font-semibold cursor-pointer disabled:opacity-50"
-          style="background: var(--gs-accent-primary); color: #0D0F12;"
+          style="background: var(--gs-accent-primary); color: var(--gs-text-on-accent);"
           @click="emit('approve', note)"
         >
           Approve Plan

@@ -39,12 +39,20 @@ const READABLE_FG_TOKENS = [
   '--gs-text-primary',
   '--gs-text-secondary',
   '--gs-text-muted',
+  '--gs-text-faint',
   '--gs-accent-primary',
   '--gs-accent-hover',
   '--gs-success',
   '--gs-danger',
   '--gs-warning',
   '--gs-info',
+] as const;
+
+const BACKGROUND_TOKENS = [
+  '--gs-bg-canvas',
+  '--gs-bg-surface',
+  '--gs-bg-elevated',
+  '--gs-bg-subtle',
 ] as const;
 
 const THEME_ID_REGEX = /^[a-z0-9][a-z0-9-]{1,62}$/;
@@ -125,6 +133,18 @@ export function lintTheme(theme: ThemeDefinition): ThemeLintReport {
     return { themeId: theme.id, ok: false, minRequired, checks, warnings, errors };
   }
 
+  const backgrounds = BACKGROUND_TOKENS.map((bgToken) => ({
+    token: bgToken,
+    color: theme.tokens[bgToken],
+  })).filter((bg): bg is { token: (typeof BACKGROUND_TOKENS)[number]; color: string } => {
+    if (!bg.color) return false;
+    if (!parseHexColor(bg.color)) {
+      errors.push(`Invalid hex color for token ${bg.token}: ${bg.color}`);
+      return false;
+    }
+    return true;
+  });
+
   for (const fgToken of READABLE_FG_TOKENS) {
     const fg = theme.tokens[fgToken];
     if (!fg) {
@@ -135,46 +155,25 @@ export function lintTheme(theme: ThemeDefinition): ThemeLintReport {
       errors.push(`Invalid hex color for token ${fgToken}: ${fg}`);
       continue;
     }
-    const ratio = contrastRatio(fg, canvas);
-    const grade = wcagGrade(ratio);
-    const passed = ratio >= minRequired;
-    checks.push({
-      foregroundToken: fgToken,
-      backgroundToken: '--gs-bg-canvas',
-      foreground: fg,
-      background: canvas,
-      ratio,
-      grade,
-      minRequired,
-      passed,
-    });
-    if (!passed) {
-      warnings.push(
-        `Low contrast: ${fgToken} (${fg}) on --gs-bg-canvas (${canvas}) is ${ratio.toFixed(2)}:1 (minimum ${minRequired.toFixed(1)}:1).`,
-      );
-    }
-  }
-
-  const elevated = theme.tokens['--gs-bg-elevated'];
-  const textPrimary = theme.tokens['--gs-text-primary'];
-  if (elevated && textPrimary && parseHexColor(elevated) && parseHexColor(textPrimary)) {
-    const elevatedRatio = contrastRatio(textPrimary, elevated);
-    const grade = wcagGrade(elevatedRatio);
-    const passed = elevatedRatio >= minRequired;
-    checks.push({
-      foregroundToken: '--gs-text-primary',
-      backgroundToken: '--gs-bg-elevated',
-      foreground: textPrimary,
-      background: elevated,
-      ratio: elevatedRatio,
-      grade,
-      minRequired,
-      passed,
-    });
-    if (!passed) {
-      warnings.push(
-        `Low contrast: --gs-text-primary (${textPrimary}) on --gs-bg-elevated (${elevated}) is ${elevatedRatio.toFixed(2)}:1 (minimum ${minRequired.toFixed(1)}:1).`,
-      );
+    for (const bg of backgrounds) {
+      const ratio = contrastRatio(fg, bg.color);
+      const grade = wcagGrade(ratio);
+      const passed = ratio >= minRequired;
+      checks.push({
+        foregroundToken: fgToken,
+        backgroundToken: bg.token,
+        foreground: fg,
+        background: bg.color,
+        ratio,
+        grade,
+        minRequired,
+        passed,
+      });
+      if (!passed) {
+        warnings.push(
+          `Low contrast: ${fgToken} (${fg}) on ${bg.token} (${bg.color}) is ${ratio.toFixed(2)}:1 (minimum ${minRequired.toFixed(1)}:1).`,
+        );
+      }
     }
   }
 

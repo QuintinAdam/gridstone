@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { CheckpointRecord, RuntimeId } from '@gridstone/core';
-import { ref } from 'vue';
+import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { useGridstoneStore } from '../../stores/gridstone';
 
 const props = defineProps<{
@@ -41,6 +41,16 @@ function confirmFork(): void {
 function formatDate(ts: number): string {
   return new Date(ts).toLocaleString();
 }
+
+function onForkKeydown(ev: KeyboardEvent): void {
+  if (ev.key === 'Escape' && forkTarget.value) {
+    ev.preventDefault();
+    forkTarget.value = null;
+  }
+}
+
+onMounted(() => window.addEventListener('keydown', onForkKeydown));
+onBeforeUnmount(() => window.removeEventListener('keydown', onForkKeydown));
 </script>
 
 <template>
@@ -112,6 +122,7 @@ function formatDate(ts: number): string {
           style="background: var(--gs-bg-elevated); border-color: var(--gs-border-default);"
           role="dialog"
           aria-modal="true"
+          aria-label="Fork from checkpoint"
         >
           <div>
             <h3 class="text-[15px] font-semibold" style="color: var(--gs-text-primary);">
@@ -170,7 +181,7 @@ function formatDate(ts: number): string {
             <button
               type="button"
               class="px-3 py-1.5 rounded-[6px] text-[12px] font-semibold cursor-pointer"
-              style="background: var(--gs-accent-primary); color: #0D0F12;"
+              style="background: var(--gs-accent-primary); color: var(--gs-text-on-accent);"
               @click="confirmFork"
             >
               Launch Fork

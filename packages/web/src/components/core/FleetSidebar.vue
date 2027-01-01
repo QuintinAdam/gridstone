@@ -133,7 +133,7 @@ function statusColor(status: string): string {
         <span
           v-if="item.badge > 0"
           class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold tabular-nums"
-          style="background: var(--gs-warning); color: #0D0F12;"
+          style="background: var(--gs-warning); color: var(--gs-text-on-accent);"
         >
           {{ item.badge }}
         </span>

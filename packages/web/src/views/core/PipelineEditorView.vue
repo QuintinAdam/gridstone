@@ -49,13 +49,21 @@ const visualStages = computed(() => {
       continue;
     }
     if (!inStages) continue;
-    if (/^\s*-\s+id:\s*(.+)$/.test(line)) {
+    const idMatch = /^\s*-\s+id:\s*(.+)$/.exec(line);
+    if (idMatch?.[1]) {
       if (current) list.push(current);
-      current = { id: RegExp.$1.trim(), label: RegExp.$1.trim(), kind: 'agent' };
-    } else if (current && /^\s+label:\s*(.+)$/.test(line)) {
-      current.label = RegExp.$1.trim().replace(/^['"]|['"]$/g, '');
-    } else if (current && /^\s+kind:\s*(.+)$/.test(line)) {
-      current.kind = RegExp.$1.trim();
+      const id = idMatch[1].trim();
+      current = { id, label: id, kind: 'agent' };
+      continue;
+    }
+    const labelMatch = current ? /^\s+label:\s*(.+)$/.exec(line) : null;
+    if (current && labelMatch?.[1]) {
+      current.label = labelMatch[1].trim().replace(/^['"]|['"]$/g, '');
+      continue;
+    }
+    const kindMatch = current ? /^\s+kind:\s*(.+)$/.exec(line) : null;
+    if (current && kindMatch?.[1]) {
+      current.kind = kindMatch[1].trim();
     }
   }
   if (current) list.push(current);
@@ -272,7 +280,7 @@ function appendStageSnippet(): void {
                 type="button"
                 :disabled="busy"
                 class="px-4 py-1.5 rounded-[6px] text-[12px] font-semibold cursor-pointer disabled:opacity-50"
-                style="background: var(--gs-accent-primary); color: #0D0F12;"
+                style="background: var(--gs-accent-primary); color: var(--gs-text-on-accent);"
                 @click="savePreset"
               >
                 Save Preset

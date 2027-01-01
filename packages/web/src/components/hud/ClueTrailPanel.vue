@@ -227,7 +227,7 @@ function handleAction() {
           :style="{
             backgroundColor: isFinalStep ? 'var(--gs-success)' : 'var(--gs-accent-primary)',
             borderColor: isFinalStep ? 'var(--gs-success)' : 'var(--gs-accent-primary)',
-            color: 'var(--gs-bg-canvas)',
+            color: 'var(--gs-text-on-accent)',
           }"
           @click="handleAction"
         >

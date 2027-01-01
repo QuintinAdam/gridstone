@@ -9,7 +9,7 @@ import {
 } from '../packages/server/dist/index.js';
 
 const STEALTH_FORBIDDEN_RE =
-  /\bxp\b|slayer|clue trail|ironman|\bquest|collection log|runecraft|warding|smithing|alchemy|level \d+/i;
+  /\bxp\b|slayer|clue trail|ironman|\bquests?\b|collection log|runecraft|warding|smithing|alchemy|level \d+|masterwork|\bbronze\b|\bmithril\b|\badamant\b|\brune\b|\blvl\s+\d+\b|\bboss\b|\bguild\b|bank preset|\bforge\b/i;
 
 const ALL_RUNTIMES = [
   'claude',
@@ -196,7 +196,7 @@ test.describe('Gridstone E2E Suite', () => {
     await expect(
       page.locator('main').getByRole('heading', { name: 'Add Repository' }),
     ).toBeVisible();
-    await page.getByPlaceholder('/Users/you/Code/my-repo').fill(tempRepoPath);
+    await page.getByPlaceholder('~/Code/my-repo').fill(tempRepoPath);
     await page.getByRole('button', { name: 'Detect Stack & Preview' }).click();
 
     await expect(page.getByRole('heading', { name: 'demo-app' })).toBeVisible();
@@ -286,19 +286,19 @@ test.describe('Gridstone E2E Suite', () => {
     }
     expect(lastStatus).toBe('completed');
 
-    // Verify XP event persisted and skill XP increased
+    // Anti-gaming invariant: mock runtime completions must not farm verified skill XP
     const xpEventsRes = await page.request.get(`${baseUrl}/api/progression/events`);
     expect(xpEventsRes.ok()).toBe(true);
     const xpEventsData = (await xpEventsRes.json()) as {
       events: Array<{ runId: string; skillId: string; deltaXp: number }>;
     };
     const runXpEvents = xpEventsData.events.filter((e) => e.runId === createdRunId);
-    expect(runXpEvents.length).toBeGreaterThan(0);
+    expect(runXpEvents).toHaveLength(0);
 
     const skillsRes = await page.request.get(`${baseUrl}/api/progression/skills`);
     expect(skillsRes.ok()).toBe(true);
     const skillsData = (await skillsRes.json()) as { totalXp: number; skills: unknown[] };
-    expect(skillsData.totalXp).toBeGreaterThan(0);
+    expect(skillsData.totalXp).toBe(0);
     expect(skillsData.skills).toHaveLength(8);
 
     // Confirm Floating XP Drop or skill drawer reflects XP
@@ -330,9 +330,10 @@ test.describe('Gridstone E2E Suite', () => {
 
     // Checkpoint Rewind & Fork UI
     await page.goto(`${baseUrl}/runs/${createdRunId}`);
-    await page.getByRole('button', { name: 'Checkpoints' }).click();
+    await page.getByRole('tab', { name: 'Checkpoints' }).click();
     const rewindBtn = page.getByRole('button', { name: 'Rewind' }).first();
     await expect(rewindBtn).toBeVisible({ timeout: 10_000 });
+    page.once('dialog', (dialog) => void dialog.accept());
     await rewindBtn.click();
     await expect(page.getByText(/Rewound working tree to checkpoint/)).toBeVisible();
 
@@ -440,6 +441,36 @@ test.describe('Gridstone E2E Suite', () => {
       },
     });
 
+    // Command Palette (Cmd+K / Ctrl+K): open, filter, close
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+K' : 'Control+K');
+    const paletteDialog = page.getByRole('dialog', { name: 'Command palette' });
+    if (!(await paletteDialog.isVisible())) {
+      await page.getByRole('button', { name: 'Open command palette' }).first().click();
+    }
+    await expect(paletteDialog).toBeVisible();
+    await paletteDialog.getByRole('textbox', { name: 'Search commands' }).fill('runtimes');
+    await expect(paletteDialog.getByText('Runtimes & Sign-In Hub')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(paletteDialog).toBeHidden();
+
+    // Neutral SVG skill card endpoint (?stealth=true vs ?stealth=false)
+    const neutralCardRes = await page.request.get(
+      `${baseUrl}/api/progression/card.svg?stealth=true&theme=light`,
+    );
+    expect(neutralCardRes.ok()).toBe(true);
+    const neutralSvg = await neutralCardRes.text();
+    expect(neutralSvg).toMatch(/^<svg\b/);
+    expect(neutralSvg).not.toMatch(STEALTH_FORBIDDEN_RE);
+    expect(findExternalSvgRefs(neutralSvg)).toEqual([]);
+
+    const standardCardRes = await page.request.get(
+      `${baseUrl}/api/progression/card.svg?stealth=false&theme=dark`,
+    );
+    expect(standardCardRes.ok()).toBe(true);
+    const standardSvg = await standardCardRes.text();
+    expect(standardSvg).toMatch(/^<svg\b/);
+    expect(findExternalSvgRefs(standardSvg)).toEqual([]);
+
     // Re-enable global Ironman Mode and test Dashboard Quick Launch UI enforcement
     await page.request.patch(`${baseUrl}/api/settings`, { data: { ironmanMode: 'standard' } });
     await page.goto(`${baseUrl}/`);
@@ -539,6 +570,14 @@ test.describe('Gridstone E2E Suite', () => {
         leaks.push({ route, match: m[0], snippet });
       }
     }
+
+    // Confirm PluginManagerDrawer hides stealthHidden modules in Stealth Mode
+    await page.goto(`${baseUrl}/plugins`, { waitUntil: 'networkidle' });
+    const mainText = await page.locator('main').innerText();
+    expect(mainText).not.toContain('XP Drops');
+    expect(mainText).not.toContain('Skill Grid');
+    expect(mainText).not.toContain('Audio Chimes');
+    expect(mainText).not.toContain('Collection Log');
 
     // Turn Stealth Mode back off cleanly
     await stealthToggle.click();

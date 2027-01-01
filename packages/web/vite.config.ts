@@ -19,5 +19,18 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     target: 'es2022',
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/shiki') || id.includes('node_modules/@shikijs')) {
+            return 'shiki';
+          }
+          if (id.includes('node_modules/vue') || id.includes('node_modules/pinia')) {
+            return 'vue-vendor';
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

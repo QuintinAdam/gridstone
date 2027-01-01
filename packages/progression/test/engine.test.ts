@@ -396,4 +396,107 @@ describe('ProgressionEngine anti-gaming XP evaluator', () => {
     expect(smithRes.deltaXp).toBe(300 * 14);
     expect(rcRes.deltaXp).toBe(300 * 6);
   });
+
+  it('blocks A->B->A treeHash replay, persists seenTreeHashes in snapshots, and rejects empty/omitted diffs', () => {
+    const engine = new ProgressionEngine();
+    expect(
+      engine.evaluate({
+        skillId: 'warding',
+        action: 'red_green_proof',
+        repoId: 'r1',
+        baseSha: 'b1',
+        headSha: 'h1',
+        checkId: 'c1',
+        treeHash: 'tree-A',
+        redFailedFirst: true,
+        greenPassedAfter: true,
+      }).awarded,
+    ).toBe(true);
+    expect(
+      engine.evaluate({
+        skillId: 'warding',
+        action: 'red_green_proof',
+        repoId: 'r1',
+        baseSha: 'b2',
+        headSha: 'h2',
+        checkId: 'c2',
+        treeHash: 'tree-B',
+        redFailedFirst: true,
+        greenPassedAfter: true,
+      }).awarded,
+    ).toBe(true);
+
+    const replayA = engine.evaluate({
+      skillId: 'warding',
+      action: 'red_green_proof',
+      repoId: 'r1',
+      baseSha: 'b3',
+      headSha: 'h3',
+      checkId: 'c3',
+      treeHash: 'tree-A',
+      redFailedFirst: true,
+      greenPassedAfter: true,
+    });
+    expect(replayA.awarded).toBe(false);
+    expect(replayA.reason).toBe('unchanged_tree_hash');
+
+    // Hydrated engine retains seenTreeHashes from snapshot
+    const hydrated = new ProgressionEngine(engine.exportSnapshot());
+    expect(
+      hydrated.evaluate({
+        skillId: 'warding',
+        action: 'red_green_proof',
+        repoId: 'r1',
+        baseSha: 'b4',
+        headSha: 'h4',
+        checkId: 'c4',
+        treeHash: 'tree-A',
+        redFailedFirst: true,
+        greenPassedAfter: true,
+      }).reason,
+    ).toBe('unchanged_tree_hash');
+
+    // Zero changedLines rejected and omitted non-typo entropy rejected
+    expect(
+      engine.evaluate({
+        skillId: 'smithing',
+        action: 'worktree_pr_merged',
+        repoId: 'r1',
+        mergeSha: 'zero-lines',
+        ciPassed: true,
+        changedLines: 0,
+      }).reason,
+    ).toBe('insufficient_entropy');
+    expect(
+      engine.evaluate({
+        skillId: 'smithing',
+        action: 'worktree_pr_merged',
+        repoId: 'r1',
+        mergeSha: 'omitted-entropy',
+        ciPassed: true,
+      }).reason,
+    ).toBe('insufficient_entropy');
+    expect(
+      engine.evaluate({
+        skillId: 'architecture',
+        action: 'plan_merged',
+        repoId: 'r1',
+        sha: 'plan-omitted-entropy',
+        planRunPassed: true,
+      }).reason,
+    ).toBe('insufficient_entropy');
+    expect(
+      engine.evaluate(
+        {
+          skillId: 'smithing',
+          action: 'worktree_pr_merged',
+          repoId: 'r1',
+          mergeSha: 'empty-status',
+          ciPassed: true,
+          logicalHunks: 3,
+        },
+        { runStatus: '' as never },
+      ).reason,
+    ).toBe('run_not_completed');
+  });
 });

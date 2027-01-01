@@ -144,6 +144,30 @@ describe('renderSkillCardSvg()', () => {
     expect(svg).not.toContain('<script>');
     expect(svg).toContain('&lt;script&gt;');
   });
+
+  it('truncates/clips long handles, scales long stealth labels, and guards non-finite numbers', () => {
+    const svg = renderSkillCardSvg({
+      handle: 'a-very-long-engineering-handle-exceeding-header-width',
+      skills: [
+        {
+          skillId: 'warding',
+          level: Number.NaN,
+          xp: Number.POSITIVE_INFINITY,
+          progressPct: Number.NaN,
+        },
+      ],
+      collectionUnlocked: Number.POSITIVE_INFINITY,
+      ironmanMode: 'hardcore',
+      theme: 'stealth',
+      stealth: true,
+    });
+    expect(svg).toContain('clipPath id="gs-handle-clip"');
+    expect(svg).toContain('clipPath id="gs-skill-label-clip"');
+    expect(svg).toContain('…');
+    expect(svg).toContain('font-size="7"');
+    expect(svg).not.toContain('NaN');
+    expect(svg).not.toContain('Infinity');
+  });
 });
 
 describe('Instructive coaching catalog', () => {

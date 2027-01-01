@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type { IronmanMode, SkillProgress } from '@gridstone/core';
+import { apiClient } from '../../api/client';
 import { t } from '../../i18n/stealth';
 import {
   COLLECTION_CATALOG,
@@ -33,12 +34,17 @@ const activeTab = ref<SkillCardTheme>(props.stealth ? 'stealth' : 'dark');
 const serverSvg = ref<string | null>(null);
 const loading = ref(false);
 const copiedState = ref<'svg' | 'md' | null>(null);
+const clipboardError = ref<string | null>(null);
 let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
 watch(
   () => props.stealth,
   (isStealth) => {
-    if (isStealth) activeTab.value = 'stealth';
+    if (isStealth && activeTab.value === 'dark') {
+      activeTab.value = 'stealth';
+    } else if (!isStealth && activeTab.value === 'stealth') {
+      activeTab.value = 'dark';
+    }
   },
 );
 
@@ -61,12 +67,13 @@ async function loadServerCard() {
   }
   loading.value = true;
   try {
-    const isStealth = activeTab.value === 'stealth' || props.stealth;
-    const themeParam = activeTab.value === 'light' ? 'light' : 'dark';
-    const url = `/api/progression/card.svg?theme=${encodeURIComponent(themeParam)}&stealth=${isStealth ? '1' : '0'}`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const text = await res.text();
+    const isStealth = activeTab.value === 'stealth' || Boolean(props.stealth);
+    const themeParam = activeTab.value === 'light' ? 'light' : activeTab.value === 'stealth' ? 'stealth' : 'dark';
+    const text = await apiClient.fetchSkillCardSvg({
+      theme: themeParam,
+      stealth: isStealth,
+      handle: props.handle,
+    });
     serverSvg.value = text.startsWith('<svg') ? text : null;
   } catch {
     serverSvg.value = null;
@@ -76,7 +83,7 @@ async function loadServerCard() {
 }
 
 watch(
-  [activeTab, () => props.stealth, () => props.fetchFromServer],
+  [activeTab, () => props.stealth, () => props.fetchFromServer, () => props.handle],
   () => {
     void loadServerCard();
   },
@@ -97,6 +104,7 @@ const readmeSnippet = computed(() => {
 });
 
 function markCopied(kind: 'svg' | 'md') {
+  clipboardError.value = null;
   copiedState.value = kind;
   if (copiedTimer) clearTimeout(copiedTimer);
   copiedTimer = setTimeout(() => {
@@ -109,7 +117,7 @@ async function copySvg() {
     await navigator.clipboard.writeText(currentSvg.value);
     markCopied('svg');
   } catch {
-    // Clipboard unavailable in restricted contexts
+    clipboardError.value = 'Clipboard access failed. Use Download SVG instead.';
   }
 }
 
@@ -118,7 +126,7 @@ async function copyMarkdown() {
     await navigator.clipboard.writeText(readmeSnippet.value);
     markCopied('md');
   } catch {
-    // Clipboard unavailable in restricted contexts
+    clipboardError.value = 'Clipboard access failed. Copy the README snippet below manually.';
   }
 }
 
@@ -216,7 +224,7 @@ onBeforeUnmount(() => {
         style="
           background-color: var(--gs-accent-primary);
           border-color: var(--gs-accent-primary);
-          color: var(--gs-bg-canvas);
+          color: var(--gs-text-on-accent);
         "
         @click="copySvg"
       >
@@ -248,6 +256,15 @@ onBeforeUnmount(() => {
       >
         {{ copiedState === 'md' ? 'Copied Markdown' : 'Copy README Snippet' }}
       </button>
+    </div>
+
+    <div
+      v-if="clipboardError"
+      role="alert"
+      class="rounded border px-3 py-1.5 text-xs"
+      style="border-color: var(--gs-danger); color: var(--gs-danger);"
+    >
+      {{ clipboardError }}
     </div>
 
     <div

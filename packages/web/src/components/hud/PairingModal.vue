@@ -11,6 +11,7 @@ const props = withDefaults(
     devices?: readonly PairedDevice[];
     loading?: boolean;
     error?: string | null;
+    scope?: 'mobile' | 'readonly';
   }>(),
   {
     qrDataUrl: null,
@@ -19,14 +20,24 @@ const props = withDefaults(
     devices: () => [],
     loading: false,
     error: null,
+    scope: 'mobile',
   },
 );
 
 const emit = defineEmits<{
   close: [];
-  refresh: [];
+  refresh: [scope: 'mobile' | 'readonly'];
   revoke: [deviceId: string];
+  'update:scope': [scope: 'mobile' | 'readonly'];
 }>();
+
+const selectedScope = computed({
+  get: () => props.scope,
+  set: (value: 'mobile' | 'readonly') => {
+    emit('update:scope', value);
+    emit('refresh', value);
+  },
+});
 
 const remainingSec = ref(props.expiresInSec);
 const copiedUrl = ref(false);
@@ -178,7 +189,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="px-2 py-1 rounded border text-[11px] font-medium cursor-pointer"
                   style="border-color: #845e17; color: #845e17"
-                  @click="emit('refresh')"
+                  @click="emit('refresh', selectedScope)"
                 >
                   Regenerate
                 </button>
@@ -186,6 +197,23 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="flex-1 min-w-0 space-y-2.5 w-full">
+              <div class="flex items-center justify-between gap-2 text-xs">
+                <label for="gs-pairing-scope" style="color: var(--gs-text-secondary)">Access scope</label>
+                <select
+                  id="gs-pairing-scope"
+                  v-model="selectedScope"
+                  class="rounded border px-2 py-1 text-xs"
+                  style="
+                    background-color: var(--gs-bg-canvas);
+                    border-color: var(--gs-border-default);
+                    color: var(--gs-text-primary);
+                  "
+                >
+                  <option value="mobile">Mobile (approve &amp; launch)</option>
+                  <option value="readonly">Read-only (view only)</option>
+                </select>
+              </div>
+
               <div class="flex items-center justify-between text-xs">
                 <span style="color: var(--gs-text-secondary)">Pairing code expires in</span>
                 <span
@@ -245,7 +273,7 @@ onBeforeUnmount(() => {
                     border-color: var(--gs-border-default);
                     color: var(--gs-text-secondary);
                   "
-                  @click="emit('refresh')"
+                  @click="emit('refresh', selectedScope)"
                 >
                   Refresh Code
                 </button>

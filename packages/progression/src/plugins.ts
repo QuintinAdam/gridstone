@@ -6,6 +6,7 @@ import type {
   PluginPermission,
 } from '@gridstone/core';
 import { z } from 'zod';
+import { findStealthViolations, isStealthClean } from './stealth.js';
 
 export type { GridstonePlugin, PluginCategory, PluginPermission };
 
@@ -244,6 +245,20 @@ export function validatePluginManifest(raw: unknown): ManifestValidationResult {
   if (new Set(parsed.data.permissions).size !== parsed.data.permissions.length) {
     issues.push('permissions: Duplicate permission entries are disallowed');
   }
+  if (!parsed.data.stealthHidden) {
+    const displayName = parsed.data.stealthName ?? parsed.data.name;
+    const displayDesc = parsed.data.stealthDescription ?? parsed.data.description;
+    if (!isStealthClean(displayName)) {
+      issues.push(
+        `stealthName/name: Contains forbidden stealth term(s): ${findStealthViolations(displayName).join(', ')}`,
+      );
+    }
+    if (!isStealthClean(displayDesc)) {
+      issues.push(
+        `stealthDescription/description: Contains forbidden stealth term(s): ${findStealthViolations(displayDesc).join(', ')}`,
+      );
+    }
+  }
   if (issues.length > 0) {
     return { valid: false, issues };
   }
@@ -404,6 +419,7 @@ export class PluginRegistry {
   registerThirdParty(
     rawManifest: unknown,
     grantedPermissions: readonly PluginPermission[],
+    content?: string | Uint8Array,
   ): { ok: true; plugin: GridstonePlugin } | { ok: false; error: string; issues?: string[] } {
     const validation = validatePluginManifest(rawManifest);
     if (!validation.valid || !validation.manifest) {
@@ -426,6 +442,14 @@ export class PluginRegistry {
         error: `Plugin "${manifest.id}" is already registered`,
       };
     }
+    if (manifest.sha256) {
+      if (content === undefined || !verifyPluginLock(content, manifest.sha256)) {
+        return {
+          ok: false,
+          error: 'Plugin content sha256 verification failed',
+        };
+      }
+    }
 
     const grantedSet = new Set(grantedPermissions);
     const ungranted = manifest.permissions.filter((p) => !grantedSet.has(p));
@@ -444,7 +468,7 @@ export class PluginRegistry {
       description: manifest.description,
       stealthDescription: manifest.stealthDescription,
       category: manifest.category,
-      defaultEnabled: manifest.defaultEnabled,
+      defaultEnabled: false,
       stealthHidden: manifest.stealthHidden,
       permissions: [...manifest.permissions],
       defaultSettings: { ...manifest.defaultSettings },
@@ -453,7 +477,7 @@ export class PluginRegistry {
     this.entries.set(plugin.id, {
       plugin,
       source: 'third-party',
-      enabled: manifest.defaultEnabled,
+      enabled: false,
       settings: { ...manifest.defaultSettings },
       grantedPermissions: [...manifest.permissions],
       sha256: manifest.sha256,

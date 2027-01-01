@@ -40,6 +40,14 @@ export interface RepoWithTrust extends RepoRecord {
   trustStatus?: TrustStatus | null;
 }
 
+export interface RepoPreviewResponse {
+  name: string;
+  path: string;
+  defaultBranch: string;
+  stack: RepoRecord['stack'];
+  trustStatus: TrustStatus;
+}
+
 export interface RuntimeMetadata {
   id: RuntimeId;
   capabilities: RuntimeCapabilities;
@@ -213,10 +221,10 @@ export class GridstoneApiClient {
     });
   }
 
-  createPairingCode(ip?: string) {
+  createPairingCode(scope: 'mobile' | 'readonly' = 'mobile', ip?: string) {
     return this.request<{ code: string; url: string; qrDataUrl: string; expiresAt: number }>(
       '/api/pair/create',
-      { method: 'POST', body: JSON.stringify(ip ? { ip } : {}) },
+      { method: 'POST', body: JSON.stringify({ scope, ...(ip ? { ip } : {}) }) },
     );
   }
 
@@ -242,6 +250,13 @@ export class GridstoneApiClient {
     return this.request<{ repos: RepoWithTrust[] }>(
       `/api/repos${includeArchived ? '?archived=true' : ''}`,
     );
+  }
+
+  previewRepo(repoPath: string) {
+    return this.request<RepoPreviewResponse>('/api/repos/preview', {
+      method: 'POST',
+      body: JSON.stringify({ path: repoPath }),
+    });
   }
 
   addRepo(input: {
@@ -523,6 +538,29 @@ export class GridstoneApiClient {
     );
   }
 
+  async fetchSkillCardSvg(params: {
+    theme?: 'dark' | 'light' | 'stealth';
+    stealth?: boolean;
+    handle?: string;
+  }): Promise<string> {
+    const query = new URLSearchParams();
+    if (params.theme) query.set('theme', params.theme);
+    if (params.stealth !== undefined) query.set('stealth', params.stealth ? 'true' : 'false');
+    if (params.handle) query.set('handle', params.handle);
+    const headers = new Headers();
+    if (this.bearerToken) {
+      headers.set('Authorization', `Bearer ${this.bearerToken}`);
+    }
+    const res = await fetch(`${this.baseUrl}/api/progression/card.svg?${query.toString()}`, {
+      headers,
+      credentials: 'same-origin',
+    });
+    if (!res.ok) {
+      throw new ApiError(res.status, `Request failed (${res.status})`);
+    }
+    return res.text();
+  }
+
   getSlayerTasks(status?: string) {
     const q = status ? `?status=${encodeURIComponent(status)}` : '';
     return this.request<{ tasks: SlayerTask[]; streak: number }>(`/api/progression/slayer${q}`);
@@ -572,6 +610,18 @@ export class GridstoneApiClient {
 
   listThemes() {
     return this.request<{ themes: ThemeDefinition[] }>('/api/themes');
+  }
+
+  // Interactive Demo
+  seedDemo() {
+    return this.request<{
+      ok: boolean;
+      repos: number;
+      runs: number;
+      bankPresets: number;
+    }>('/api/demo/seed', {
+      method: 'POST',
+    });
   }
 }
 

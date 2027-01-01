@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { HealthPingResult, RuntimeId } from '@gridstone/core';
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { apiClient } from '../../api/client';
 import { useGridstoneStore } from '../../stores/gridstone';
 
@@ -8,13 +8,24 @@ const store = useGridstoneStore();
 const scanning = ref(false);
 const doctorError = ref<string | null>(null);
 const pingResults = reactive<Record<string, HealthPingResult>>({});
+const latestPingMode = reactive<Record<string, 'control_plane' | 'minimal_inference'>>({});
 const pingErrors = reactive<Record<string, string>>({});
 const pingBusy = reactive<Record<string, boolean>>({});
+const loginBusy = reactive<Record<string, boolean>>({});
+const loginNotice = reactive<Record<string, string>>({});
 const copiedId = ref<string | null>(null);
+let lastAutoRefreshAt = 0;
+
+const desktopBridge = computed(() =>
+  typeof window !== 'undefined' ? window.gridstoneDesktop : undefined,
+);
+const canOpenTerminal = computed(() => Boolean(desktopBridge.value?.openRuntimeLogin));
 
 async function runDoctorScan(): Promise<void> {
+  if (scanning.value) return;
   scanning.value = true;
   doctorError.value = null;
+  lastAutoRefreshAt = Date.now();
   try {
     await store.refreshDoctor(false);
   } catch (err) {
@@ -24,15 +35,55 @@ async function runDoctorScan(): Promise<void> {
   }
 }
 
+function handleWindowFocus(): void {
+  if (Date.now() - lastAutoRefreshAt < 1500) return;
+  void runDoctorScan();
+}
+
 onMounted(() => {
   if (!store.doctorReport) void runDoctorScan();
+  window.addEventListener('focus', handleWindowFocus);
 });
+
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', handleWindowFocus);
+});
+
+async function openSignInTerminal(id: RuntimeId): Promise<void> {
+  const opener = desktopBridge.value?.openRuntimeLogin;
+  if (!opener) return;
+  loginBusy[id] = true;
+  delete pingErrors[id];
+  delete loginNotice[id];
+  try {
+    const res = await opener(id);
+    if (!res.launched) {
+      if (res.copied) {
+        copiedId.value = id;
+        loginNotice[id] =
+          res.message ?? `Copied login command${res.command ? `: ${res.command}` : ''} to clipboard.`;
+        setTimeout(() => {
+          if (copiedId.value === id) copiedId.value = null;
+        }, 1800);
+      } else if (res.error) {
+        pingErrors[id] = res.error;
+      } else {
+        pingErrors[id] = 'Could not launch terminal.';
+      }
+    }
+  } catch (err) {
+    pingErrors[id] = (err as Error).message;
+  } finally {
+    loginBusy[id] = false;
+  }
+}
 
 async function ping(id: RuntimeId, mode: 'control_plane' | 'minimal_inference'): Promise<void> {
   pingBusy[`${id}:${mode}`] = true;
   delete pingErrors[id];
   try {
     pingResults[`${id}:${mode}`] = await apiClient.pingRuntime(id, mode);
+    latestPingMode[id] = mode;
   } catch (err) {
     pingErrors[id] = (err as Error).message;
   } finally {
@@ -40,15 +91,25 @@ async function ping(id: RuntimeId, mode: 'control_plane' | 'minimal_inference'):
   }
 }
 
+function getLatestPingResult(id: RuntimeId): HealthPingResult | null {
+  const mode = latestPingMode[id];
+  if (mode && pingResults[`${id}:${mode}`]) {
+    return pingResults[`${id}:${mode}`]!;
+  }
+  return pingResults[`${id}:minimal_inference`] ?? pingResults[`${id}:control_plane`] ?? null;
+}
+
 async function copyCmd(id: string, cmd: readonly string[]): Promise<void> {
+  delete pingErrors[id];
   try {
     await navigator.clipboard.writeText(cmd.join(' '));
     copiedId.value = id;
+    loginNotice[id] = 'Login command copied to clipboard.';
     setTimeout(() => {
       if (copiedId.value === id) copiedId.value = null;
     }, 1500);
   } catch {
-    // Ignore clipboard failure in non-HTTPS contexts
+    pingErrors[id] = 'Clipboard access failed. Copy the command above manually.';
   }
 }
 
@@ -79,7 +140,7 @@ function getDoctorEntry(id: RuntimeId) {
         type="button"
         :disabled="scanning"
         class="px-3.5 py-1.5 rounded-[6px] text-[12px] font-semibold cursor-pointer disabled:opacity-50"
-        style="background: var(--gs-accent-primary); color: #0D0F12;"
+        style="background: var(--gs-accent-primary); color: var(--gs-text-on-accent);"
         @click="runDoctorScan"
       >
         {{ scanning ? 'Scanning…' : 'Run Doctor Probe' }}
@@ -164,20 +225,34 @@ function getDoctorEntry(id: RuntimeId) {
           <!-- Login command -->
           <div
             v-if="getDoctorEntry(rt.id)?.auth.loginCommand?.length"
-            class="mt-2 p-2 rounded border flex items-center justify-between gap-2"
-            style="background: var(--gs-bg-canvas); border-color: var(--gs-border-subtle);"
+            class="mt-2 space-y-1.5"
           >
-            <code class="text-[11px] font-mono truncate" style="color: var(--gs-text-secondary);">
-              {{ getDoctorEntry(rt.id)?.auth.loginCommand?.join(' ') }}
-            </code>
-            <button
-              type="button"
-              class="text-[10.5px] shrink-0 cursor-pointer"
-              style="color: var(--gs-accent-primary);"
-              :aria-label="`Copy login command for ${rt.capabilities.displayName}`"
-              @click="copyCmd(rt.id, getDoctorEntry(rt.id)?.auth.loginCommand ?? [])"
+            <div
+              class="p-2 rounded border flex items-center justify-between gap-2"
+              style="background: var(--gs-bg-canvas); border-color: var(--gs-border-subtle);"
             >
-              {{ copiedId === rt.id ? 'Copied' : 'Copy' }}
+              <code class="text-[11px] font-mono truncate" style="color: var(--gs-text-secondary);">
+                {{ getDoctorEntry(rt.id)?.auth.loginCommand?.join(' ') }}
+              </code>
+              <button
+                type="button"
+                class="text-[10.5px] shrink-0 cursor-pointer"
+                style="color: var(--gs-accent-primary);"
+                :aria-label="`Copy login command for ${rt.capabilities.displayName}`"
+                @click="copyCmd(rt.id, getDoctorEntry(rt.id)?.auth.loginCommand ?? [])"
+              >
+                {{ copiedId === rt.id ? 'Copied' : 'Copy' }}
+              </button>
+            </div>
+            <button
+              v-if="canOpenTerminal"
+              type="button"
+              :disabled="loginBusy[rt.id]"
+              class="w-full py-1 rounded border text-[11.5px] font-medium cursor-pointer disabled:opacity-50"
+              style="background: var(--gs-accent-tint); border-color: var(--gs-border-gold); color: var(--gs-accent-primary);"
+              @click="openSignInTerminal(rt.id)"
+            >
+              {{ loginBusy[rt.id] ? 'Opening Terminal…' : 'Sign In (Terminal)' }}
             </button>
           </div>
         </div>
@@ -205,25 +280,33 @@ function getDoctorEntry(id: RuntimeId) {
         </div>
 
         <div
+          v-if="loginNotice[rt.id]"
+          class="text-[11px] font-mono"
+          style="color: var(--gs-success);"
+        >
+          {{ loginNotice[rt.id] }}
+        </div>
+        <div
           v-if="pingErrors[rt.id]"
+          role="alert"
           class="text-[11px] font-mono"
           style="color: var(--gs-danger);"
         >
           {{ pingErrors[rt.id] }}
         </div>
         <div
-          v-else-if="pingResults[`${rt.id}:control_plane`] || pingResults[`${rt.id}:minimal_inference`]"
+          v-else-if="getLatestPingResult(rt.id)"
           class="text-[11px] font-mono"
           :style="{
-            color: (pingResults[`${rt.id}:minimal_inference`] ?? pingResults[`${rt.id}:control_plane`])?.ok
+            color: getLatestPingResult(rt.id)?.ok
               ? 'var(--gs-success)'
               : 'var(--gs-danger)',
           }"
         >
           {{
-            (pingResults[`${rt.id}:minimal_inference`] ?? pingResults[`${rt.id}:control_plane`])?.ok
-              ? `OK · ${(pingResults[`${rt.id}:minimal_inference`] ?? pingResults[`${rt.id}:control_plane`])?.latencyMs}ms`
-              : (pingResults[`${rt.id}:minimal_inference`] ?? pingResults[`${rt.id}:control_plane`])?.errorMessage ?? 'Ping failed'
+            getLatestPingResult(rt.id)?.ok
+              ? `OK · ${getLatestPingResult(rt.id)?.latencyMs}ms`
+              : getLatestPingResult(rt.id)?.errorMessage ?? 'Ping failed'
           }}
         </div>
       </div>
