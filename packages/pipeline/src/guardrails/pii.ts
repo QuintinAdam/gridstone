@@ -1,8 +1,13 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { inflateSync } from 'node:zlib';
-import type { PiiAuditResult, PiiFinding } from '@gridstone/core';
+import { type PiiAuditResult, type PiiFinding, sanitizeChildEnv } from '@gridstone/core';
+
+export interface ExtendedPiiAuditResult extends PiiAuditResult {
+  readonly warning?: string;
+}
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const STRIPPABLE_PNG_CHUNKS = new Set(['tEXt', 'iTXt', 'zTXt', 'eXIf']);
@@ -225,16 +230,6 @@ export function stripJpegMetadata(buffer: Buffer): BinaryScrubResult {
   };
 }
 
-function buildSanitizedEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const key of Object.keys(env)) {
-    if (key.toUpperCase().startsWith('GRIDSTONE_')) {
-      delete env[key];
-    }
-  }
-  return env;
-}
-
 function runCommandNoShell(
   binary: string,
   argv: string[],
@@ -242,7 +237,7 @@ function runCommandNoShell(
 ): Promise<{ exitCode: number; stdout: string; stderr: string; notFound?: boolean }> {
   return new Promise((resolve) => {
     const child = spawn(binary, argv, {
-      env: buildSanitizedEnv(),
+      env: sanitizeChildEnv(),
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -372,10 +367,17 @@ export function redactPreview(match: string): string {
   return `${head}…${tail}`;
 }
 
+const PEM_PRIVATE_KEY_PATTERN =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g;
+
 const API_KEY_PATTERNS: readonly RegExp[] = [
   /\bsk-[A-Za-z0-9_-]{16,}\b/g,
   /\bghp_[A-Za-z0-9]{20,}\b/g,
   /\bgho_[A-Za-z0-9]{20,}\b/g,
+  /\bghs_[A-Za-z0-9]{20,}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  /\bxoxb-[A-Za-z0-9-]{16,}\b/g,
+  /\bglpat-[A-Za-z0-9_-]{16,}\b/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bAIza[0-9A-Za-z_-]{30,}\b/g,
 ];
@@ -387,7 +389,9 @@ const PHONE_PATTERN =
 const CARD_CANDIDATE_PATTERN = /(?<!\d)(?:\d[ -]?){13,19}(?!\d)/g;
 const PRIVATE_IP_PATTERN =
   /\b(?:10\.(?:\d{1,3}\.){2}\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b/g;
-const LOCAL_PATH_PATTERN = /\/Users\/[A-Za-z0-9._-]+/g;
+const TAILSCALE_IPV6_PATTERN = /\bfd7a:115c:a1e0:(?:[0-9a-f]{0,4}:){0,4}[0-9a-f]{1,4}\b/gi;
+const LOCAL_PATH_PATTERN =
+  /(?:\/(?:Users|home)\/[A-Za-z0-9._-]+|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+)/g;
 
 function isValidIpv4(ip: string): boolean {
   const parts = ip.split('.');
@@ -424,6 +428,11 @@ export function scanTextForPii(
     });
   };
 
+  PEM_PRIVATE_KEY_PATTERN.lastIndex = 0;
+  for (const match of text.matchAll(PEM_PRIVATE_KEY_PATTERN)) {
+    record('token', match[0]);
+  }
+
   for (const pattern of API_KEY_PATTERNS) {
     pattern.lastIndex = 0;
     for (const match of text.matchAll(pattern)) {
@@ -459,6 +468,11 @@ export function scanTextForPii(
     if (isValidIpv4(match[0])) {
       record('private_ip', match[0]);
     }
+  }
+
+  TAILSCALE_IPV6_PATTERN.lastIndex = 0;
+  for (const match of text.matchAll(TAILSCALE_IPV6_PATTERN)) {
+    record('private_ip', match[0]);
   }
 
   LOCAL_PATH_PATTERN.lastIndex = 0;
@@ -519,7 +533,26 @@ async function runTesseractOcr(filePath: string): Promise<OcrResult> {
  * 3. Scans stripped metadata text for leaked secrets/PII
  * 4. Runs pluggable OCR callback (or tesseract fallback) and scans OCR text
  */
-export async function auditMediaForPii(input: PiiAuditInput): Promise<PiiAuditResult> {
+function writeFileAtomic(targetPath: string, data: Buffer): void {
+  const dir = path.dirname(targetPath);
+  const tmpPath = path.join(
+    dir,
+    `.${path.basename(targetPath)}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`,
+  );
+  try {
+    fs.writeFileSync(tmpPath, data);
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup failure if temp file was never created.
+    }
+    throw err;
+  }
+}
+
+export async function auditMediaForPii(input: PiiAuditInput): Promise<ExtendedPiiAuditResult> {
   const realInput = fs.realpathSync(input.filePath);
   const ext = path.extname(realInput).toLowerCase();
   const shouldStrip = input.stripMetadata ?? true;
@@ -529,6 +562,7 @@ export async function auditMediaForPii(input: PiiAuditInput): Promise<PiiAuditRe
 
   let metadataStripped = false;
   let sanitizedPath: string | undefined;
+  let warning: string | undefined;
 
   if (shouldStrip) {
     if (ext === '.png' || ext === '.jpg' || ext === '.jpeg') {
@@ -543,7 +577,7 @@ export async function auditMediaForPii(input: PiiAuditInput): Promise<PiiAuditRe
         const targetPath = input.sanitizedOutputPath
           ? path.resolve(input.sanitizedOutputPath)
           : realInput;
-        fs.writeFileSync(targetPath, scrubbed.buffer);
+        writeFileAtomic(targetPath, scrubbed.buffer);
         sanitizedPath = targetPath;
         metadataStripped = true;
       } else {
@@ -557,6 +591,11 @@ export async function auditMediaForPii(input: PiiAuditInput): Promise<PiiAuditRe
       metadataStripped = videoRes.stripped;
       if (videoRes.stripped) {
         sanitizedPath = targetPath;
+      } else {
+        warning =
+          videoRes.reason === 'ffmpeg_not_installed'
+            ? 'Video metadata stripping skipped because ffmpeg is not installed.'
+            : `Video metadata stripping failed: ${videoRes.reason ?? 'unknown error'}`;
       }
     }
   }
@@ -584,11 +623,12 @@ export async function auditMediaForPii(input: PiiAuditInput): Promise<PiiAuditRe
 
   return {
     filePath: input.filePath,
-    clean: findings.length === 0,
+    clean: findings.length === 0 && !warning,
     metadataStripped,
     ocrEngine,
     findings,
     ...(sanitizedPath ? { sanitizedPath } : {}),
+    ...(warning ? { warning } : {}),
   };
 }
 

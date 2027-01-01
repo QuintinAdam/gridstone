@@ -18,6 +18,12 @@ export const PAIRING_CODE_TTL_MS = 60_000; // 60 seconds
 export const WS_TICKET_TTL_MS = 30_000; // 30 seconds
 export const PAIRING_RATE_LIMIT_MAX_FAILS = 5;
 export const PAIRING_RATE_LIMIT_WINDOW_MS = 60_000; // 1 minute
+export const MAX_PAIRING_FAILURE_BUCKETS = 10_000;
+
+export function formatHttpUrl(host: string, port: number): string {
+  const hostPart = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+  return `http://${hostPart}:${port}`;
+}
 
 export interface DaemonLockData {
   pid: number;
@@ -119,7 +125,8 @@ export function removeDaemonLock(homeDir: string, expectedPid?: number): boolean
 export function isTailscaleIpv4(ip: string): boolean {
   const parts = ip.trim().split('.');
   if (parts.length !== 4) return false;
-  const octets = parts.map((p) => Number.parseInt(p, 10));
+  if (parts.some((p) => !/^\d{1,3}$/.test(p))) return false;
+  const octets = parts.map((p) => Number(p));
   if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
   return octets[0] === 100 && (octets[1] ?? 0) >= 64 && (octets[1] ?? 0) <= 127;
 }
@@ -164,17 +171,22 @@ export function parseCookieHeader(cookieHeader: string | undefined | null): Reco
   return out;
 }
 
-export function buildSessionCookieHeader(sessionToken: string, maxAgeSeconds?: number): string {
+export function buildSessionCookieHeader(
+  sessionToken: string,
+  maxAgeSeconds: number = Math.floor(DEFAULT_SESSION_TTL_MS / 1000),
+): string {
   const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionToken)}`,
     'HttpOnly',
     'SameSite=Strict',
     'Path=/',
+    `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
   ];
-  if (maxAgeSeconds !== undefined) {
-    parts.push(`Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`);
-  }
   return parts.join('; ');
+}
+
+export function buildClearSessionCookieHeader(): string {
+  return `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
 }
 
 export function extractBearerToken(authHeader: string | undefined | null): string | null {
@@ -388,6 +400,15 @@ export class AuthManager {
     return session.auth;
   }
 
+  logoutSession(cookieHeader: string | undefined | null): boolean {
+    const cookies = parseCookieHeader(cookieHeader);
+    const sessionToken = cookies[SESSION_COOKIE_NAME];
+    if (!sessionToken) {
+      return false;
+    }
+    return this.sessions.delete(hashToken(sessionToken));
+  }
+
   authenticateDeviceToken(token: string, clientIp?: string | null): AuthContext | null {
     if (!token) {
       return null;
@@ -451,8 +472,7 @@ export class AuthManager {
 
     const ip = options.ip ?? this.host;
     const port = options.port ?? this.port;
-    const hostPart = ip.includes(':') && !ip.startsWith('[') ? `[${ip}]` : ip;
-    const url = `http://${hostPart}:${port}/m/pair#code=${encodeURIComponent(code)}`;
+    const url = `${formatHttpUrl(ip, port)}/m/pair#code=${encodeURIComponent(code)}`;
     const qrDataUrl = await QRCode.toDataURL(url, {
       width: 240,
       margin: 1,
@@ -466,9 +486,15 @@ export class AuthManager {
   isPairingRateLimited(clientIp: string): boolean {
     const key = clientIp || 'unknown';
     const now = Date.now();
-    const timestamps = (this.pairingFailures.get(key) ?? []).filter(
-      (ts) => now - ts < PAIRING_RATE_LIMIT_WINDOW_MS,
-    );
+    const existing = this.pairingFailures.get(key);
+    if (!existing) {
+      return false;
+    }
+    const timestamps = existing.filter((ts) => now - ts < PAIRING_RATE_LIMIT_WINDOW_MS);
+    if (timestamps.length === 0) {
+      this.pairingFailures.delete(key);
+      return false;
+    }
     this.pairingFailures.set(key, timestamps);
     return timestamps.length >= PAIRING_RATE_LIMIT_MAX_FAILS;
   }
@@ -476,6 +502,17 @@ export class AuthManager {
   private recordPairingFailure(clientIp: string): void {
     const key = clientIp || 'unknown';
     const now = Date.now();
+    if (
+      !this.pairingFailures.has(key) &&
+      this.pairingFailures.size >= MAX_PAIRING_FAILURE_BUCKETS
+    ) {
+      this.pruneExpired();
+      while (this.pairingFailures.size >= MAX_PAIRING_FAILURE_BUCKETS) {
+        const oldestKey = this.pairingFailures.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.pairingFailures.delete(oldestKey);
+      }
+    }
     const timestamps = (this.pairingFailures.get(key) ?? []).filter(
       (ts) => now - ts < PAIRING_RATE_LIMIT_WINDOW_MS,
     );

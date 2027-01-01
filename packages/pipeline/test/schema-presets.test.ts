@@ -135,6 +135,26 @@ stages:
       ),
     ).toThrow(/commandKey or commandArgv/i);
   });
+
+  it('rejects invalid regex syntax in when.branchPattern', () => {
+    expect(() =>
+      parsePipelineJson(
+        JSON.stringify({
+          version: 1,
+          id: 'bad-regex',
+          name: 'Bad Regex',
+          stages: [
+            {
+              id: 's1',
+              label: 'Stage 1',
+              kind: 'agent',
+              when: { branchPattern: '/[unclosed/' },
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/Invalid branchPattern regex/i);
+  });
 });
 
 describe('built-in presets', () => {

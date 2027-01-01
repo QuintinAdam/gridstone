@@ -1,13 +1,29 @@
 import type http from 'node:http';
 import type { Socket } from 'node:net';
-import type { EventRecord, StateDb, WsClientMessage, WsServerMessage } from '@gridstone/core';
+import type { EventRecord, StateDb, WsServerMessage } from '@gridstone/core';
 import type { SkillProgress, SlayerTask } from '@gridstone/core';
 import { WebSocket, WebSocketServer } from 'ws';
+import { z } from 'zod';
 import type { AuthContext, AuthManager } from './auth.js';
 
 export const WS_PATH = '/ws';
 export const WS_REPLAY_GAP_LIMIT = 5000;
 export const WS_HEARTBEAT_INTERVAL_MS = 20_000;
+export const WS_MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
+
+const WsClientMessageSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('pong') }),
+  z.object({
+    type: z.literal('resume'),
+    lastSeq: z.number().finite().nonnegative().optional(),
+    subscriptions: z
+      .object({
+        global: z.boolean().optional(),
+        runIds: z.array(z.string().min(1).max(128)).max(500).optional(),
+      })
+      .optional(),
+  }),
+]);
 
 interface ClientSubscription {
   global: boolean;
@@ -163,36 +179,38 @@ export class WsHub {
   }
 
   private handleMessage(client: ConnectedClient, rawData: unknown): void {
-    let parsed: WsClientMessage;
+    let text: string;
     try {
-      const text =
-        typeof rawData === 'string'
-          ? rawData
-          : Buffer.isBuffer(rawData)
-            ? rawData.toString('utf8')
-            : String(rawData);
-      parsed = JSON.parse(text) as WsClientMessage;
-    } catch {
-      return;
-    }
-
-    if (!parsed || typeof parsed !== 'object') {
-      return;
-    }
-
-    if (parsed.type === 'pong') {
-      client.alive = true;
-      return;
-    }
-
-    if (parsed.type === 'resume') {
+      if (typeof rawData === 'string') {
+        text = rawData;
+      } else if (Buffer.isBuffer(rawData)) {
+        text = rawData.toString('utf8');
+      } else if (Array.isArray(rawData)) {
+        text = Buffer.concat(rawData as Buffer[]).toString('utf8');
+      } else if (rawData instanceof ArrayBuffer) {
+        text = Buffer.from(rawData).toString('utf8');
+      } else {
+        return;
+      }
+      const raw = JSON.parse(text) as unknown;
+      const result = WsClientMessageSchema.safeParse(raw);
+      if (!result.success) {
+        return;
+      }
+      const parsed = result.data;
+      if (parsed.type === 'pong') {
+        client.alive = true;
+        return;
+      }
       const sub = parsed.subscriptions;
       client.subscription = {
         global: sub?.global ?? true,
-        runIds: new Set(Array.isArray(sub?.runIds) ? sub.runIds : []),
+        runIds: new Set(sub?.runIds ?? []),
       };
       client.resumed = true;
-      this.handleResume(client, Number.isFinite(parsed.lastSeq) ? Math.max(0, parsed.lastSeq) : 0);
+      this.handleResume(client, parsed.lastSeq ?? 0);
+    } catch {
+      return;
     }
   }
 
@@ -202,15 +220,23 @@ export class WsHub {
 
     if (lastSeq <= 0 || latestSeq - lastSeq > WS_REPLAY_GAP_LIMIT) {
       const extras = this.getSnapshotExtras();
+      const allRuns = this.db.listRuns({ limit: 100 });
+      const allPerms = this.db.listPermissions({ status: 'pending', limit: 200 });
+      const runs = client.subscription.global
+        ? allRuns
+        : allRuns.filter((r) => client.subscription.runIds.has(r.id));
+      const pendingPermissions = client.subscription.global
+        ? allPerms
+        : allPerms.filter((p) => p.runId !== null && client.subscription.runIds.has(p.runId));
       const snapshot: WsServerMessage = {
         type: 'snapshot',
         seq: latestSeq,
-        runs: this.db.listRuns({ limit: 100 }),
-        pendingPermissions: this.db.listPermissions({ status: 'pending', limit: 200 }),
+        runs,
+        pendingPermissions,
         skills: extras.skills,
         activeSlayerTasks: extras.activeSlayerTasks,
       };
-      this.sendJson(client.ws, snapshot);
+      this.sendJson(client, snapshot);
       return;
     }
 
@@ -223,7 +249,7 @@ export class WsHub {
       events,
       toSeq,
     };
-    this.sendJson(client.ws, replay);
+    this.sendJson(client, replay);
   }
 
   private matchesSubscription(sub: ClientSubscription, event: EventRecord): boolean {
@@ -236,6 +262,21 @@ export class WsHub {
     return sub.runIds.has(event.runId);
   }
 
+  private sendEncoded(client: ConnectedClient, encoded: string): void {
+    if (client.ws.readyState !== WebSocket.OPEN) return;
+    if (client.ws.bufferedAmount > WS_MAX_BUFFERED_BYTES) {
+      this.clients.delete(client);
+      client.ws.terminate();
+      return;
+    }
+    try {
+      client.ws.send(encoded);
+    } catch {
+      this.clients.delete(client);
+      client.ws.terminate();
+    }
+  }
+
   broadcastEvents(events: readonly EventRecord[]): void {
     if (events.length === 0 || this.clients.size === 0) {
       return;
@@ -246,22 +287,13 @@ export class WsHub {
       for (const client of this.clients) {
         if (client.ws.readyState !== WebSocket.OPEN) continue;
         if (!this.matchesSubscription(client.subscription, event)) continue;
-        try {
-          client.ws.send(encoded);
-        } catch {
-          // Ignore broken pipe; close event removes client.
-        }
+        this.sendEncoded(client, encoded);
       }
     }
   }
 
-  private sendJson(ws: WebSocket, msg: WsServerMessage): void {
-    if (ws.readyState !== WebSocket.OPEN) return;
-    try {
-      ws.send(JSON.stringify(msg));
-    } catch {
-      // Ignore send failure on closing socket.
-    }
+  private sendJson(client: ConnectedClient, msg: WsServerMessage): void {
+    this.sendEncoded(client, JSON.stringify(msg));
   }
 
   private sendHeartbeat(): void {
@@ -274,14 +306,36 @@ export class WsHub {
       }
       client.alive = false;
       if (client.ws.readyState === WebSocket.OPEN) {
+        if (client.ws.bufferedAmount > WS_MAX_BUFFERED_BYTES) {
+          this.clients.delete(client);
+          client.ws.terminate();
+          continue;
+        }
         try {
           client.ws.ping();
           client.ws.send(pingFrame);
         } catch {
           this.clients.delete(client);
+          client.ws.terminate();
         }
       }
     }
+  }
+
+  disconnectDevice(deviceId: string): number {
+    let disconnected = 0;
+    for (const client of [...this.clients]) {
+      if (client.auth.deviceId === deviceId) {
+        this.clients.delete(client);
+        try {
+          client.ws.close(1008, 'device revoked');
+        } catch {
+          client.ws.terminate();
+        }
+        disconnected += 1;
+      }
+    }
+    return disconnected;
   }
 
   getClientCount(): number {

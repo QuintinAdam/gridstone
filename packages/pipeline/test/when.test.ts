@@ -66,6 +66,23 @@ describe('when conditional trigger evaluator', () => {
         { artifacts: [{ mimeType: 'text/plain', path: '/tmp/log.txt' }] },
       ),
     ).toBe(false);
+
+    // String paths infer MIME types for image/* and video/* globs.
+    expect(
+      evaluateWhen({ hasArtifacts: ['image/*', 'video/*'] }, { artifacts: ['shot.png'] }),
+    ).toBe(true);
+    expect(
+      evaluateWhen({ hasArtifacts: ['image/*', 'video/*'] }, { artifacts: ['demo.mp4'] }),
+    ).toBe(true);
+    expect(
+      evaluateWhen({ hasArtifacts: ['image/*', 'video/*'] }, { artifacts: ['preview.webp'] }),
+    ).toBe(true);
+    expect(
+      evaluateWhen({ hasArtifacts: ['image/*', 'video/*'] }, { artifacts: ['notes.txt'] }),
+    ).toBe(false);
+
+    // Invalid branchPattern regex returns false instead of throwing.
+    expect(evaluateWhen({ branchPattern: '/[unclosed/' }, { branch: 'main' })).toBe(false);
   });
 
   it('evaluates previousStageStatus and returns detailed skip reasons', () => {

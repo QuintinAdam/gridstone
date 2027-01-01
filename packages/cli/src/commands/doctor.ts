@@ -30,6 +30,12 @@ export async function runDoctorCommand(
   const redact = getBooleanFlag(flags, 'redact', true);
   const ping = getBooleanFlag(flags, 'ping', false);
   const timeoutMs = getNumberFlag(flags, 'timeout');
+  if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
+    io.stderr(
+      `error: invalid --timeout value (${String(timeoutMs)}). Expected a positive number in ms.\n`,
+    );
+    return 1;
+  }
 
   const registry = createDefaultRegistry();
   const report = await runDoctor(registry, {
@@ -91,6 +97,10 @@ export async function runDoctorCommand(
     }
     if (entry.auth.error && entry.auth.state !== 'not_installed') {
       warnings.push(`[${entry.runtimeId}] ${redactDiagnosticText(entry.auth.error, redact)}`);
+    }
+    if (entry.ping && !entry.ping.ok) {
+      const reason = entry.ping.errorMessage || entry.ping.warnings.join('; ') || 'ping failed';
+      warnings.push(`[${entry.runtimeId}] ping failed: ${redactDiagnosticText(reason, redact)}`);
     }
   }
 

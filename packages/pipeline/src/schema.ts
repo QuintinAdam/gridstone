@@ -70,7 +70,24 @@ export const WhenConditionSchema: z.ZodType<WhenCondition> = z
     hasArtifacts: z.array(z.string().min(1)).optional(),
     previousStageStatus: z.array(z.enum(STAGE_STATUS_VALUES)).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((when, ctx) => {
+    if (when.branchPattern !== undefined) {
+      const regexMatch = /^\/(.+)\/([dgimsuvy]*)$/.exec(when.branchPattern);
+      if (regexMatch && regexMatch[1] !== undefined) {
+        try {
+          // Validate regex syntax eagerly during schema parsing.
+          new RegExp(regexMatch[1], regexMatch[2] ?? '');
+        } catch (err) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['branchPattern'],
+            message: `Invalid branchPattern regex "${when.branchPattern}": ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
+      }
+    }
+  });
 
 export const CircuitBreakerConfigSchema: z.ZodType<Partial<CircuitBreakerConfig>> = z
   .object({

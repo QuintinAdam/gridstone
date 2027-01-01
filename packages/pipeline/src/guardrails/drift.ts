@@ -124,10 +124,14 @@ function matchesPlannedScope(
   const base = normalized.split('/').pop() ?? normalized;
 
   for (const planned of plannedFiles) {
-    if (normalized === planned || normalized.endsWith(`/${planned}`) || base === planned) {
+    if (normalized === planned || normalized.endsWith(`/${planned}`)) {
       return true;
     }
     if (planned.includes('*') && picomatch(planned, { dot: true })(normalized)) {
+      return true;
+    }
+    // Only fall back to basename matching when the plan named a bare filename (e.g. `index.ts`).
+    if (!planned.includes('/') && base === planned) {
       return true;
     }
   }

@@ -1,13 +1,17 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import {
   RUNTIME_IDS,
   type RuntimeId,
+  SecurityError,
   StateDb,
   assertSafePath,
   getGridstoneHome,
   redactSecrets,
+  validateLoopbackHost,
 } from '@gridstone/core';
 import { PipelineValidationError } from '@gridstone/pipeline';
 import type { SkillCardTheme } from '@gridstone/progression';
@@ -19,11 +23,18 @@ import { z } from 'zod';
 import {
   type AuthContext,
   AuthManager,
+  buildClearSessionCookieHeader,
   buildSessionCookieHeader,
+  formatHttpUrl,
   removeDaemonLock,
   writeDaemonLock,
 } from './auth.js';
-import { GridstoneOrchestrator } from './orchestrator.js';
+import {
+  BadRequestError,
+  ConflictError,
+  GridstoneOrchestrator,
+  NotFoundError,
+} from './orchestrator.js';
 import { WsHub } from './ws-hub.js';
 
 export const SERVER_VERSION = '0.1.0';
@@ -83,6 +94,24 @@ const RuntimeIdSchema = z.enum(RUNTIME_IDS);
 const IronmanModeSchema = z.enum(['none', 'standard', 'hardcore']);
 const WorktreeModeSchema = z.enum(['git-worktree', 'custom', 'branch-only']);
 const ApprovalModeSchema = z.enum(['plan', 'ask', 'accept_edits', 'yolo']);
+const RunStatusSchema = z.enum([
+  'queued',
+  'running',
+  'waiting_approval',
+  'paused',
+  'circuit_open',
+  'completed',
+  'failed',
+  'cancelled',
+]);
+const PermissionStatusSchema = z.enum(['pending', 'approved', 'denied', 'expired']);
+const SlayerStatusSchema = z.enum(['offered', 'active', 'skipped', 'completed', 'abandoned']);
+const MOBILE_BLOCKED_PERMISSION_CATEGORIES = new Set([
+  'repo_config_trust',
+  'pr_merge',
+  'budget_override',
+  'pii_override',
+]);
 
 function getClientIp(c: Context): string {
   // Never trust spoofable X-Real-IP / X-Forwarded-For headers.
@@ -98,13 +127,69 @@ function getClientIp(c: Context): string {
   return 'socket-local';
 }
 
-function isMobileAdminBlocked(method: string, reqPath: string): boolean {
-  if (method === 'POST' && reqPath === '/api/pair/create') return true;
-  if (method === 'PATCH' && reqPath === '/api/settings') return true;
-  if (method === 'DELETE' && /^\/api\/devices\/[^/]+$/.test(reqPath)) return true;
-  if (method === 'DELETE' && /^\/api\/repos\/[^/]+$/.test(reqPath)) return true;
-  if (method === 'POST' && /^\/api\/repos\/[^/]+\/trust$/.test(reqPath)) return true;
+function expandLeadingTilde(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === '~') return os.homedir();
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return path.join(os.homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+function isMobileRouteAllowed(method: string, reqPath: string): boolean {
+  if (method === 'GET' || method === 'HEAD') {
+    if (
+      reqPath === '/api/health' ||
+      reqPath === '/api/repos' ||
+      /^\/api\/repos\/[^/]+$/.test(reqPath) ||
+      reqPath === '/api/runtimes' ||
+      /^\/api\/runtimes\/[^/]+\/models$/.test(reqPath) ||
+      reqPath === '/api/presets' ||
+      reqPath === '/api/bank-presets' ||
+      reqPath === '/api/runs' ||
+      /^\/api\/runs\/[^/]+$/.test(reqPath) ||
+      /^\/api\/runs\/[^/]+\/(?:events|diff|checkpoints)$/.test(reqPath) ||
+      reqPath === '/api/permissions' ||
+      reqPath === '/api/costs/summary' ||
+      reqPath === '/api/progression/skills' ||
+      reqPath === '/api/progression/events' ||
+      reqPath === '/api/progression/collection' ||
+      reqPath === '/api/progression/slayer' ||
+      reqPath === '/api/progression/card.svg' ||
+      reqPath === '/api/plugins' ||
+      reqPath === '/api/settings' ||
+      reqPath === '/api/themes'
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  if (method === 'POST') {
+    if (
+      reqPath === '/api/ws-ticket' ||
+      reqPath === '/api/runs' ||
+      /^\/api\/runs\/[^/]+\/(?:steer|cancel)$/.test(reqPath) ||
+      /^\/api\/permissions\/[^/]+\/decide$/.test(reqPath)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   return false;
+}
+
+function parseClampedInt(
+  raw: string | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(min, Math.min(max, parsed));
 }
 
 function defaultStaticDir(): string | undefined {
@@ -162,10 +247,9 @@ export function createGridstoneServer(
   // ---------------------------------------------------------------------------
 
   app.use('*', async (c, next) => {
-    // Allow internal tests without Host header to proceed only if absent?
-    // Fail-closed when Host header is present and invalid.
+    // Fail closed when Host header is missing or invalid (DNS rebinding defense).
     const hostHeader = c.req.header('host');
-    if (hostHeader && !auth.validateHostHeader(hostHeader)) {
+    if (!hostHeader || !auth.validateHostHeader(hostHeader)) {
       return c.json({ error: 'Forbidden host header', code: 'INVALID_HOST' }, 403);
     }
 
@@ -194,6 +278,18 @@ export function createGridstoneServer(
   app.onError((err, c) => {
     if (err instanceof IronmanViolationError) {
       return c.json({ error: redactSecrets(err.message), code: 'IRONMAN_VIOLATION' }, 403);
+    }
+    if (err instanceof BadRequestError) {
+      return c.json({ error: redactSecrets(err.message), code: err.code }, 400);
+    }
+    if (err instanceof NotFoundError) {
+      return c.json({ error: redactSecrets(err.message), code: err.code }, 404);
+    }
+    if (err instanceof ConflictError) {
+      return c.json({ error: redactSecrets(err.message), code: err.code }, 409);
+    }
+    if (err instanceof SecurityError) {
+      return c.json({ error: redactSecrets(err.message), code: err.code }, 400);
     }
     if (err instanceof PipelineValidationError) {
       return c.json(
@@ -250,6 +346,12 @@ export function createGridstoneServer(
     return c.json({ ok: true });
   });
 
+  app.post('/auth/logout', (c) => {
+    auth.logoutSession(c.req.header('cookie'));
+    c.header('Set-Cookie', buildClearSessionCookieHeader());
+    return c.json({ ok: true });
+  });
+
   app.post('/api/pair/exchange', async (c) => {
     const body = z
       .object({
@@ -298,10 +400,10 @@ export function createGridstoneServer(
         403,
       );
     }
-    if (authCtx.scope === 'mobile' && isMobileAdminBlocked(method, c.req.path)) {
+    if (authCtx.scope === 'mobile' && !isMobileRouteAllowed(method, c.req.path)) {
       return c.json(
         {
-          error: 'Mobile token is not permitted to perform admin actions',
+          error: 'Mobile token is not permitted to access this endpoint',
           code: 'FORBIDDEN_SCOPE',
         },
         403,
@@ -320,7 +422,11 @@ export function createGridstoneServer(
     const parsed = rawBody
       ? z
           .object({
-            ip: z.string().min(1).optional(),
+            ip: z
+              .string()
+              .min(1)
+              .refine((v) => net.isIP(v) !== 0, 'Must be a valid IPv4 or IPv6 address')
+              .optional(),
             scope: z.enum(['mobile', 'cli', 'readonly']).optional(),
           })
           .parse(JSON.parse(rawBody))
@@ -338,10 +444,12 @@ export function createGridstoneServer(
   });
 
   app.delete('/api/devices/:id', (c) => {
-    const revoked = auth.revokeDevice(c.req.param('id'));
+    const deviceId = c.req.param('id');
+    const revoked = auth.revokeDevice(deviceId);
     if (!revoked) {
       return c.json({ error: 'Device not found', code: 'NOT_FOUND' }, 404);
     }
+    wsHub.disconnectDevice(deviceId);
     return c.json({ ok: true });
   });
 
@@ -384,6 +492,16 @@ export function createGridstoneServer(
     return c.json({ repo, trustStatus: orchestrator.getRepoTrustStatus(repo.id) }, 201);
   });
 
+  app.post('/api/repos/preview', async (c) => {
+    const body = z
+      .object({
+        path: z.string().min(1),
+      })
+      .parse(await c.req.json());
+    const preview = orchestrator.previewRepo(body.path);
+    return c.json(preview);
+  });
+
   app.post('/api/repos/scan', async (c) => {
     const body = z
       .object({
@@ -391,7 +509,10 @@ export function createGridstoneServer(
         maxDepth: z.number().int().min(1).max(4).optional(),
       })
       .parse(await c.req.json());
-    const candidates = orchestrator.scanRepos(body.parentDir, body.maxDepth ?? 2);
+    const candidates = orchestrator.scanRepos(
+      expandLeadingTilde(body.parentDir),
+      body.maxDepth ?? 2,
+    );
     return c.json({ candidates });
   });
 
@@ -608,12 +729,14 @@ export function createGridstoneServer(
 
   app.get('/api/runs', (c) => {
     const repoId = c.req.query('repoId');
-    const status = c.req.query('status') as any;
-    const limit = Number.parseInt(c.req.query('limit') ?? '100', 10) || 100;
-    return c.json({ runs: orchestrator.listRuns({ repoId, status: status || undefined, limit }) });
+    const rawStatus = c.req.query('status');
+    const status = rawStatus ? RunStatusSchema.parse(rawStatus) : undefined;
+    const limit = parseClampedInt(c.req.query('limit'), 100, 1, 1000);
+    return c.json({ runs: orchestrator.listRuns({ repoId, status, limit }) });
   });
 
   app.post('/api/runs', async (c) => {
+    const authCtx = c.get('auth');
     const body = z
       .object({
         repoId: z.string().min(1),
@@ -631,6 +754,25 @@ export function createGridstoneServer(
         artifacts: z.array(z.string()).optional(),
       })
       .parse(await c.req.json());
+    if (
+      authCtx.scope === 'mobile' &&
+      (body.approvalMode === 'yolo' ||
+        body.bankPresetId !== undefined ||
+        body.changedFiles !== undefined ||
+        body.artifacts !== undefined ||
+        body.runtime !== undefined ||
+        body.model !== undefined ||
+        body.budgetUsd !== undefined ||
+        body.worktreeMode !== undefined)
+    ) {
+      return c.json(
+        {
+          error: 'Mobile token cannot override runtime, approval, budget, or artifact inputs',
+          code: 'FORBIDDEN_SCOPE',
+        },
+        403,
+      );
+    }
     const run = await orchestrator.launchRun(body);
     return c.json({ run, stages: db.listStagesForRun(run.id) }, 201);
   });
@@ -642,8 +784,8 @@ export function createGridstoneServer(
   });
 
   app.get('/api/runs/:id/events', (c) => {
-    const afterSeq = Number.parseInt(c.req.query('afterSeq') ?? '0', 10) || 0;
-    const limit = Math.min(5000, Number.parseInt(c.req.query('limit') ?? '500', 10) || 500);
+    const afterSeq = parseClampedInt(c.req.query('afterSeq'), 0, 0, Number.MAX_SAFE_INTEGER);
+    const limit = parseClampedInt(c.req.query('limit'), 500, 1, 5000);
     db.flushEvents();
     const events = db.getEventsAfter(afterSeq, limit, c.req.param('id'));
     return c.json({ events, latestSeq: db.getLatestSeq() });
@@ -703,14 +845,17 @@ export function createGridstoneServer(
   // ---------------------------------------------------------------------------
 
   app.get('/api/permissions', (c) => {
-    const status = c.req.query('status') as any;
+    const rawStatus = c.req.query('status');
+    const status = rawStatus ? PermissionStatusSchema.parse(rawStatus) : undefined;
     const runId = c.req.query('runId');
     return c.json({
-      permissions: orchestrator.listPermissions(status || undefined, runId || undefined),
+      permissions: orchestrator.listPermissions(status, runId || undefined),
     });
   });
 
   app.post('/api/permissions/:id/decide', async (c) => {
+    const authCtx = c.get('auth');
+    const permId = c.req.param('id');
     const body = z
       .object({
         decision: z.enum(['approve', 'allow_once', 'allow_session', 'deny']),
@@ -718,8 +863,21 @@ export function createGridstoneServer(
         decidedBy: z.string().max(80).optional(),
       })
       .parse(await c.req.json());
+    const existing = db.getPermission(permId);
+    if (!existing) {
+      return c.json({ error: 'Permission not found', code: 'NOT_FOUND' }, 404);
+    }
+    if (authCtx.scope === 'mobile' && MOBILE_BLOCKED_PERMISSION_CATEGORIES.has(existing.category)) {
+      return c.json(
+        {
+          error: `Mobile token is not permitted to decide "${existing.category}" permissions`,
+          code: 'FORBIDDEN_SCOPE',
+        },
+        403,
+      );
+    }
     const permission = orchestrator.decidePermission(
-      c.req.param('id'),
+      permId,
       body.decision,
       body.note,
       body.decidedBy ?? 'user',
@@ -761,7 +919,7 @@ export function createGridstoneServer(
   });
 
   app.get('/api/progression/events', (c) => {
-    const limit = Math.min(500, Number.parseInt(c.req.query('limit') ?? '100', 10) || 100);
+    const limit = parseClampedInt(c.req.query('limit'), 100, 1, 500);
     const runId = c.req.query('runId');
     return c.json({ events: orchestrator.listXpEvents({ limit, runId: runId || undefined }) });
   });
@@ -771,9 +929,10 @@ export function createGridstoneServer(
   });
 
   app.get('/api/progression/slayer', (c) => {
-    const status = c.req.query('status') as any;
+    const rawStatus = c.req.query('status');
+    const status = rawStatus ? SlayerStatusSchema.parse(rawStatus) : undefined;
     return c.json({
-      tasks: orchestrator.listSlayerTasks(status || undefined),
+      tasks: orchestrator.listSlayerTasks(status),
       streak: orchestrator.slayer.getStreak(),
     });
   });
@@ -833,14 +992,16 @@ export function createGridstoneServer(
   });
 
   app.get('/api/progression/card.svg', (c) => {
-    const handle = c.req.query('handle') ?? 'engineer';
+    const rawHandle = (c.req.query('handle') ?? 'engineer').trim();
+    const handle = rawHandle.slice(0, 64) || 'engineer';
     const rawTheme = c.req.query('theme');
     const theme: SkillCardTheme | undefined =
       rawTheme === 'dark' || rawTheme === 'light' || rawTheme === 'stealth' ? rawTheme : undefined;
+    const rawStealth = c.req.query('stealth');
     const stealth =
-      c.req.query('stealth') === 'true'
+      rawStealth === 'true' || rawStealth === '1'
         ? true
-        : c.req.query('stealth') === 'false'
+        : rawStealth === 'false' || rawStealth === '0'
           ? false
           : undefined;
     const svg = orchestrator.renderProgressionCardSvg({ handle, theme, stealth });
@@ -878,6 +1039,20 @@ export function createGridstoneServer(
   });
 
   app.patch('/api/settings', async (c) => {
+    const loopbackUrlSchema = z.string().superRefine((value, ctx) => {
+      if (!value) return;
+      try {
+        validateLoopbackHost(value);
+      } catch (err) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'URL must be an HTTP(S) loopback address (127.0.0.1, ::1, or localhost)',
+        });
+      }
+    });
     const body = z
       .object({
         theme: z.string().min(1).max(64).optional(),
@@ -887,8 +1062,8 @@ export function createGridstoneServer(
         ironmanMode: IronmanModeSchema.optional(),
         dailyBudgetUsd: z.number().nonnegative().optional(),
         logRetentionDays: z.number().int().min(1).max(365).optional(),
-        localOpenAiUrl: z.string().optional(),
-        ollamaHost: z.string().optional(),
+        localOpenAiUrl: loopbackUrlSchema.optional(),
+        ollamaHost: loopbackUrlSchema.optional(),
         enabledPlugins: z.record(z.string(), z.boolean()).optional(),
         notifications: z
           .object({
@@ -908,6 +1083,30 @@ export function createGridstoneServer(
   });
 
   // ---------------------------------------------------------------------------
+  // Interactive Demo Seeding (admin/local/cli only)
+  // ---------------------------------------------------------------------------
+
+  app.post('/api/demo/seed', (c) => {
+    const authCtx = c.get('auth');
+    if (authCtx.scope === 'readonly' || authCtx.scope === 'mobile') {
+      return c.json(
+        {
+          error: 'Only admin, local, or CLI tokens may seed demo data',
+          code: 'FORBIDDEN_SCOPE',
+        },
+        403,
+      );
+    }
+    const seeded = orchestrator.seedDemoData();
+    return c.json({
+      ok: true,
+      repos: seeded.repos.length,
+      runs: seeded.runs.length,
+      bankPresets: seeded.bankPresets.length,
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // Static SPA File Serving (packages/web/dist)
   // ---------------------------------------------------------------------------
 
@@ -919,7 +1118,13 @@ export function createGridstoneServer(
       return c.text('Gridstone daemon is running. Build @gridstone/web to serve the UI.', 200);
     }
 
-    const reqPath = c.req.path === '/' ? 'index.html' : c.req.path.replace(/^\/+/, '');
+    const rawReqPath = c.req.path === '/' ? 'index.html' : c.req.path.replace(/^\/+/, '');
+    let reqPath: string;
+    try {
+      reqPath = decodeURIComponent(rawReqPath);
+    } catch {
+      return c.json({ error: 'Malformed request path', code: 'BAD_REQUEST' }, 400);
+    }
     try {
       const safeFile = assertSafePath(staticDir, reqPath);
       if (fs.existsSync(safeFile) && fs.statSync(safeFile).isFile()) {
@@ -935,8 +1140,11 @@ export function createGridstoneServer(
           },
         });
       }
-    } catch {
-      // Fall through to SPA fallback unless path traversal
+    } catch (err) {
+      if (err instanceof SecurityError) {
+        return c.json({ error: 'Forbidden path', code: err.code }, 403);
+      }
+      // Fall through to SPA fallback for non-security errors.
     }
 
     const indexPath = path.join(staticDir, 'index.html');
@@ -978,7 +1186,7 @@ export function createGridstoneServer(
         return {
           host,
           port: boundPort,
-          url: `http://${host}:${boundPort}`,
+          url: formatHttpUrl(host, boundPort),
           localToken: auth.localToken,
         };
       }
@@ -1015,7 +1223,7 @@ export function createGridstoneServer(
       return {
         host,
         port: boundPort,
-        url: `http://${host}:${boundPort}`,
+        url: formatHttpUrl(host, boundPort),
         localToken: auth.localToken,
       };
     },
@@ -1026,8 +1234,16 @@ export function createGridstoneServer(
       if (httpServer) {
         const srv = httpServer;
         httpServer = null;
+        srv.closeIdleConnections?.();
+        const drainTimer = setTimeout(() => {
+          srv.closeAllConnections?.();
+        }, 500);
+        drainTimer.unref();
         await new Promise<void>((resolve) => {
-          srv.close(() => resolve());
+          srv.close(() => {
+            clearTimeout(drainTimer);
+            resolve();
+          });
         });
       }
       if (lockWritten) {

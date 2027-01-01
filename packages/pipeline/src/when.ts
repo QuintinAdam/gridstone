@@ -54,13 +54,44 @@ function getStageStatus(
   return (statuses as Readonly<Record<string, StageStatus>>)[stageId];
 }
 
+const EXTENSION_MIME_TYPES: Readonly<Record<string, string>> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.m4v': 'video/x-m4v',
+  '.avi': 'video/x-msvideo',
+  '.txt': 'text/plain',
+  '.log': 'text/plain',
+  '.md': 'text/markdown',
+  '.json': 'application/json',
+  '.pdf': 'application/pdf',
+};
+
+function inferMimeFromPath(filePath: string): string | undefined {
+  const clean = filePath.split(/[?#]/)[0] ?? filePath;
+  const dotIdx = clean.lastIndexOf('.');
+  if (dotIdx < 0) return undefined;
+  return EXTENSION_MIME_TYPES[clean.slice(dotIdx).toLowerCase()];
+}
+
 function matchBranchPattern(branch: string, pattern: string): boolean {
   const regexMatch = /^\/(.+)\/([dgimsuvy]*)$/.exec(pattern);
   if (regexMatch) {
     const [, body, flags] = regexMatch;
     if (body !== undefined) {
-      const regex = new RegExp(body, flags ?? '');
-      return regex.test(branch);
+      try {
+        const regex = new RegExp(body, flags ?? '');
+        return regex.test(branch);
+      } catch {
+        return false;
+      }
     }
   }
   const matcher = picomatch(pattern, { dot: true });
@@ -72,13 +103,23 @@ function matchArtifact(
   matchers: ReadonlyArray<(input: string) => boolean>,
 ): boolean {
   if (typeof artifact === 'string') {
-    return matchesAny(artifact, matchers);
+    if (matchesAny(artifact, matchers)) {
+      return true;
+    }
+    const inferred = inferMimeFromPath(artifact);
+    return inferred !== undefined && matchesAny(inferred, matchers);
   }
   if (artifact.mimeType && matchesAny(artifact.mimeType, matchers)) {
     return true;
   }
-  if (artifact.path && matchesAny(artifact.path, matchers)) {
-    return true;
+  if (artifact.path) {
+    if (matchesAny(artifact.path, matchers)) {
+      return true;
+    }
+    const inferred = inferMimeFromPath(artifact.path);
+    if (inferred !== undefined && matchesAny(inferred, matchers)) {
+      return true;
+    }
   }
   return false;
 }

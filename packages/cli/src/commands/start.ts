@@ -2,7 +2,9 @@ import { startServerFromCli } from '../server-adapter.js';
 import { getBooleanFlag, getNumberFlag, getStringFlag } from '../utils/args.js';
 import {
   detectTailscaleIp,
+  isProcessAlive,
   openInBrowser,
+  readDaemonLock,
   removeDaemonLockIfOwned,
   resolveHomeDir,
   writeDaemonLock,
@@ -52,6 +54,17 @@ export async function runStartCommand(options: StartCommandOptions): Promise<num
     getBooleanFlag(flags, 'open', true) === false ||
     getBooleanFlag(flags, 'no-open', false);
   const gridstoneHome = resolveHomeDir(getStringFlag(flags, 'home'));
+
+  const existingLock = readDaemonLock(gridstoneHome);
+  if (existingLock) {
+    if (isProcessAlive(existingLock.pid)) {
+      io.stderr(
+        `error: Gridstone daemon is already running (pid ${existingLock.pid}) at ${existingLock.url}.\n`,
+      );
+      return 1;
+    }
+    removeDaemonLockIfOwned(gridstoneHome, existingLock.pid);
+  }
 
   let server: Awaited<ReturnType<typeof startServerFromCli>>;
   try {
@@ -110,8 +123,8 @@ export async function runStartCommand(options: StartCommandOptions): Promise<num
         return;
       }
       closing = true;
-      removeDaemonLockIfOwned(gridstoneHome, process.pid);
       void server.close().finally(() => {
+        removeDaemonLockIfOwned(gridstoneHome, process.pid);
         process.off('SIGINT', shutdown);
         process.off('SIGTERM', shutdown);
         resolve();

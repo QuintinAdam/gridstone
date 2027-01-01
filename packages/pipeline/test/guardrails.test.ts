@@ -112,6 +112,13 @@ describe('drift guardrail', () => {
     expect(major.status).toBe('major_drift');
     expect(major.unexpectedFiles).toEqual(['src/other.ts', 'src/unrelated.ts']);
     expect(major.missingPlanItems).toEqual(['Update `src/foo.ts`']);
+
+    // Full relative path in plan must not match same basename in another directory.
+    const sameBasenameDrift = await checkDrift({
+      planMarkdown: '- [x] Update `packages/foo/index.ts`',
+      changedFiles: ['packages/bar/index.ts'],
+    });
+    expect(sameBasenameDrift.unexpectedFiles).toEqual(['packages/bar/index.ts']);
   });
 });
 
@@ -205,8 +212,13 @@ describe('PII metadata scrubber and regex scanner', () => {
       'openai=sk-1234567890abcdefghijklmnop',
       'gh=ghp_1234567890abcdefghij12345',
       'gho=gho_1234567890abcdefghij12345',
+      'ghs=ghs_1234567890abcdefghij12345',
+      'pat=github_pat_1234567890abcdefghij12345',
+      `slack=${'xoxb'}-1234567890-1234567890-abcdef`,
+      `gitlab=${'glpat'}-1234567890abcdefghij`,
       'aws=AKIAIOSFODNN7EXAMPLE',
       'gcp=AIzaSyD-1234567890abcdefghijklmnopqrstuvwxyz',
+      '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq\n-----END PRIVATE KEY-----',
       `jwt=${['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c'].join('.')}`,
       'email=dev@example.org',
       'phone=(415) 555-0199',
@@ -214,7 +226,10 @@ describe('PII metadata scrubber and regex scanner', () => {
       'badcard=4111-1111-1111-1112',
       'lan=192.168.10.25',
       'tailscale=100.64.12.34',
+      'ts6=fd7a:115c:a1e0::1234:5678',
       'path=/Users/developer/secret.env',
+      'linux=/home/alice/.ssh/id_rsa',
+      'win=C:\\Users\\bob\\secrets.txt',
     ].join('\n');
 
     const findings = scanTextForPii(sample, 'ocr');
@@ -226,9 +241,11 @@ describe('PII metadata scrubber and regex scanner', () => {
     expect(kinds.has('credit_card')).toBe(true);
     expect(kinds.has('private_ip')).toBe(true);
     expect(kinds.has('local_path')).toBe(true);
-    expect(findings.filter((f) => f.kind === 'api_key').length).toBe(5);
+    expect(findings.filter((f) => f.kind === 'api_key').length).toBe(9);
+    expect(findings.filter((f) => f.kind === 'token').length).toBe(2);
     expect(findings.filter((f) => f.kind === 'credit_card').length).toBe(1);
-    expect(findings.filter((f) => f.kind === 'private_ip').length).toBe(2);
+    expect(findings.filter((f) => f.kind === 'private_ip').length).toBe(3);
+    expect(findings.filter((f) => f.kind === 'local_path').length).toBe(3);
     // Ensure raw secret is redacted in matchPreview.
     expect(findings.every((f) => !f.matchPreview.includes('1234567890'))).toBe(true);
   });
@@ -355,6 +372,22 @@ describe('pr-watch guardrail', () => {
       ),
     ).toBe(false);
     expect(parseReviewThreads({ nodes: [{ id: 'x', isResolved: false }] }).unresolved).toBe(1);
+
+    // 0 check runs must NOT report allGreen.
+    expect(parseCheckRuns({ check_runs: [] }).allGreen).toBe(false);
+
+    // HTTP 403 / 429 / 5xx must be treated as errors with exponential backoff (never resetting to 15s).
+    const errTracker = new PrWatchTracker();
+    const r429 = errTracker.recordPollResult('/checks', { status: 429 }, { parseChecks: true });
+    expect(r429.error).toBe(true);
+    expect(r429.status).toBe(429);
+    expect(r429.nextDelayMs).toBe(15_000);
+    const r503 = errTracker.recordPollResult('/checks', { status: 503 }, { parseChecks: true });
+    expect(r503.error).toBe(true);
+    expect(r503.nextDelayMs).toBe(30_000);
+    const r403 = errTracker.recordPollResult('/checks', { status: 403 }, { parseChecks: true });
+    expect(r403.error).toBe(true);
+    expect(r403.nextDelayMs).toBe(60_000);
   });
 });
 

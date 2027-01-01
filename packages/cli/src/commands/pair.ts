@@ -3,6 +3,7 @@ import { getBooleanFlag, getNumberFlag, getStringFlag } from '../utils/args.js';
 import {
   detectTailscaleIp,
   extractSessionCookie,
+  formatHttpUrl,
   isProcessAlive,
   readDaemonLock,
   resolveHomeDir,
@@ -27,12 +28,27 @@ export async function runPairCommand(
 
   const overridePort = getNumberFlag(flags, 'port');
   const useTailscale = getBooleanFlag(flags, 'tailscale', false);
-  const baseUrl = overridePort ? `http://${lock.host}:${overridePort}` : lock.url;
+  const baseUrl = overridePort ? formatHttpUrl(lock.host, overridePort) : lock.url;
   const publicHost = useTailscale ? detectTailscaleIp() : null;
 
-  if (useTailscale && !publicHost) {
-    io.stderr('error: --tailscale requested, but no local Tailscale IPv4 (100.64.0.0/10) found.\n');
-    return 1;
+  if (useTailscale) {
+    const normalizedHost = lock.host.trim().toLowerCase();
+    if (
+      normalizedHost === '127.0.0.1' ||
+      normalizedHost === 'localhost' ||
+      normalizedHost === '::1'
+    ) {
+      io.stderr(
+        'error: daemon is bound to loopback. Restart it with "gridstone start --tailscale" before pairing over Tailscale.\n',
+      );
+      return 1;
+    }
+    if (!publicHost) {
+      io.stderr(
+        'error: --tailscale requested, but no local Tailscale IPv4 (100.64.0.0/10) found.\n',
+      );
+      return 1;
+    }
   }
 
   let cookie: string | null = null;
@@ -104,7 +120,7 @@ export async function runPairCommand(
   if (!pairUrl && data.code) {
     const targetHost = publicHost ?? lock.host;
     const targetPort = overridePort ?? lock.port;
-    pairUrl = `http://${targetHost}:${targetPort}/m/#code=${encodeURIComponent(data.code)}`;
+    pairUrl = `${formatHttpUrl(targetHost, targetPort)}/m/pair#code=${encodeURIComponent(data.code)}`;
   }
 
   if (!pairUrl) {

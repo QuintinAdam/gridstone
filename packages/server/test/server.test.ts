@@ -551,14 +551,33 @@ describe('@gridstone/server integration', () => {
       });
       expect(completedRun.status).toBe('completed');
 
-      // Verify XP event emitted for completed run
+      // Mock runs must NOT award verified ciPassed XP.
       const evRes = await fetch(`${baseUrl}/api/runs/${run.id}/events`, {
         headers: { Cookie: cookie },
       });
       const evData = (await evRes.json()) as { events: Array<{ kind: string }> };
-      expect(evData.events.some((e) => e.kind === 'xp')).toBe(true);
+      expect(evData.events.some((e) => e.kind === 'xp')).toBe(false);
 
-      // Fork run with different runtime/model
+      // Missing checkpoint must return 404 (never silently fall back).
+      const missingFork = await fetch(`${baseUrl}/api/runs/${run.id}/fork`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          checkpointId: 'cp-does-not-exist',
+          runtime: 'ollama',
+        }),
+      });
+      expect(missingFork.status).toBe(404);
+
+      // Fork run with an existing checkpoint belonging to parent run
+      server.db.createCheckpoint({
+        id: 'cp-manual-1',
+        runId: run.id,
+        label: 'Manual Checkpoint',
+        gitRef: 'refs/gridstone/checkpoints/manual/cp-manual-1',
+        gitTreeSha: '0'.repeat(40),
+        gitCommitSha: '0'.repeat(40),
+      });
       const forkRes = await fetch(`${baseUrl}/api/runs/${run.id}/fork`, {
         method: 'POST',
         headers: { Cookie: cookie, 'Content-Type': 'application/json' },
@@ -945,6 +964,401 @@ describe('@gridstone/server integration', () => {
       await srv.stop();
       fs.rmSync(customHome, { recursive: true, force: true });
       fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('seeds interactive demo data via POST /api/demo/seed and blocks readonly/mobile tokens', async () => {
+    const cookie = await loginCookie();
+
+    // Readonly token must be blocked
+    const roPair = (await (
+      await fetch(`${baseUrl}/api/pair/create`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope: 'readonly' }),
+      })
+    ).json()) as { code: string };
+    const roEx = (await (
+      await fetch(`${baseUrl}/api/pair/exchange`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: roPair.code, deviceName: 'Observer' }),
+      })
+    ).json()) as { token: string };
+
+    const roRes = await fetch(`${baseUrl}/api/demo/seed`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${roEx.token}` },
+    });
+    expect(roRes.status).toBe(403);
+    expect(((await roRes.json()) as { code: string }).code).toBe('FORBIDDEN_SCOPE');
+
+    // Mobile token must be blocked
+    const mobPair = (await (
+      await fetch(`${baseUrl}/api/pair/create`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope: 'mobile' }),
+      })
+    ).json()) as { code: string };
+    const mobEx = (await (
+      await fetch(`${baseUrl}/api/pair/exchange`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: mobPair.code, deviceName: 'Phone' }),
+      })
+    ).json()) as { token: string };
+
+    const mobRes = await fetch(`${baseUrl}/api/demo/seed`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${mobEx.token}` },
+    });
+    expect(mobRes.status).toBe(403);
+    expect(((await mobRes.json()) as { code: string }).code).toBe('FORBIDDEN_SCOPE');
+
+    // Local session succeeds and is idempotent
+    const seedRes1 = await fetch(`${baseUrl}/api/demo/seed`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+    });
+    expect(seedRes1.status).toBe(200);
+    const seed1 = (await seedRes1.json()) as {
+      ok: boolean;
+      repos: number;
+      runs: number;
+      bankPresets: number;
+    };
+    expect(seed1.ok).toBe(true);
+    expect(seed1.repos).toBeGreaterThanOrEqual(3);
+    expect(seed1.runs).toBeGreaterThanOrEqual(1);
+    expect(seed1.bankPresets).toBeGreaterThanOrEqual(1);
+
+    const seedRes2 = await fetch(`${baseUrl}/api/demo/seed`, {
+      method: 'POST',
+      headers: { Cookie: cookie },
+    });
+    expect(seedRes2.status).toBe(200);
+    const seed2 = (await seedRes2.json()) as typeof seed1;
+    expect(seed2.repos).toBe(seed1.repos);
+  });
+
+  it('expands leading ~/ in POST /api/repos/scan using os.homedir()', async () => {
+    const cookie = await loginCookie();
+    const res = await fetch(`${baseUrl}/api/repos/scan`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parentDir: '~/nonexistent-gridstone-scan-check', maxDepth: 1 }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { candidates: unknown[] };
+    expect(Array.isArray(body.candidates)).toBe(true);
+  });
+
+  it('enforces strict mobile allowlist, blocks admin permission decisions, disconnects revoked WS clients, and validates inputs', async () => {
+    const cookie = await loginCookie();
+
+    // Session cookie has 7-day Max-Age and POST /auth/logout clears session
+    const tmpLogin = await fetch(`${baseUrl}/auth/local`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: server.localToken }),
+    });
+    const setCookie = tmpLogin.headers.get('set-cookie')!;
+    expect(setCookie).toContain('Max-Age=604800');
+    const tmpCookie = setCookie.split(';')[0]!;
+    const logoutRes = await fetch(`${baseUrl}/auth/logout`, {
+      method: 'POST',
+      headers: { Cookie: tmpCookie },
+    });
+    expect(logoutRes.status).toBe(200);
+    expect(logoutRes.headers.get('set-cookie')).toContain('Max-Age=0');
+    expect((await fetch(`${baseUrl}/api/repos`, { headers: { Cookie: tmpCookie } })).status).toBe(
+      401,
+    );
+
+    // Pair mobile device and verify strict allowlist
+    const mobPair = (await (
+      await fetch(`${baseUrl}/api/pair/create`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope: 'mobile' }),
+      })
+    ).json()) as { code: string };
+    const mobEx = (await (
+      await fetch(`${baseUrl}/api/pair/exchange`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: mobPair.code, deviceName: 'Phone' }),
+      })
+    ).json()) as { token: string; device: { id: string } };
+    const mobHeaders = {
+      Authorization: `Bearer ${mobEx.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    expect((await fetch(`${baseUrl}/api/runs`, { headers: mobHeaders })).status).toBe(200);
+    expect(
+      (await fetch(`${baseUrl}/api/ws-ticket`, { method: 'POST', headers: mobHeaders })).status,
+    ).toBe(200);
+    expect((await fetch(`${baseUrl}/api/devices`, { headers: mobHeaders })).status).toBe(403);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/repos`, {
+          method: 'POST',
+          headers: mobHeaders,
+          body: JSON.stringify({ path: homeDir }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/presets`, {
+          method: 'POST',
+          headers: mobHeaders,
+          body: JSON.stringify({}),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/runs/r1/rewind`, {
+          method: 'POST',
+          headers: mobHeaders,
+          body: JSON.stringify({ checkpointId: 'c1' }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/runs/r1/fork`, {
+          method: 'POST',
+          headers: mobHeaders,
+          body: JSON.stringify({ checkpointId: 'c1' }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/runs`, {
+          method: 'POST',
+          headers: mobHeaders,
+          body: JSON.stringify({
+            repoId: 'r1',
+            prompt: 'hi',
+            approvalMode: 'yolo',
+          }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/runs`, {
+          method: 'POST',
+          headers: mobHeaders,
+          body: JSON.stringify({
+            repoId: 'r1',
+            prompt: 'hi',
+            bankPresetId: 'bp-yolo',
+          }),
+        })
+      ).status,
+    ).toBe(403);
+
+    // Mobile cannot decide admin permission categories (including pii_override)
+    const adminPerm = server.db.createPermission({
+      id: 'perm-admin-trust',
+      category: 'repo_config_trust',
+      title: 'Trust repo config',
+      detail: {},
+    });
+    const piiPerm = server.db.createPermission({
+      id: 'perm-admin-pii',
+      category: 'pii_override',
+      title: 'Override PII block',
+      detail: {},
+    });
+    expect(
+      (
+        await fetch(`${baseUrl}/api/permissions/${adminPerm.id}/decide`, {
+          method: 'POST',
+          headers: mobHeaders,
+          body: JSON.stringify({ decision: 'approve' }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/permissions/${piiPerm.id}/decide`, {
+          method: 'POST',
+          headers: mobHeaders,
+          body: JSON.stringify({ decision: 'approve' }),
+        })
+      ).status,
+    ).toBe(403);
+
+    // Connected mobile WS is disconnected when device is revoked; snapshot respects runIds
+    const mobWs = await connectWs(wsUrl, {
+      Authorization: `Bearer ${mobEx.token}`,
+      Origin: baseUrl,
+    });
+    expect(mobWs.statusCode).toBeUndefined();
+    const closedPromise = new Promise<number>((resolve) => {
+      mobWs.ws.on('close', (code) => resolve(code));
+    });
+    mobWs.ws.send(
+      JSON.stringify({
+        type: 'resume',
+        lastSeq: 0,
+        subscriptions: { global: false, runIds: ['only-this-run'] },
+      }),
+    );
+    const snap = await nextWsMessage(mobWs.ws);
+    expect(snap.type).toBe('snapshot');
+    if (snap.type === 'snapshot') {
+      expect(snap.runs).toEqual([]);
+      expect(snap.pendingPermissions).toEqual([]);
+    }
+    const delDev = await fetch(`${baseUrl}/api/devices/${mobEx.device.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie },
+    });
+    expect(delDev.status).toBe(200);
+    expect(await closedPromise).toBe(1008);
+
+    // Input validations
+    expect(isTailscaleIpv4('100.64.1.1abc')).toBe(false);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/pair/create`, {
+          method: 'POST',
+          headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ip: 'not-an-ip' }),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/settings`, {
+          method: 'PATCH',
+          headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ localOpenAiUrl: 'http://evil.example/v1' }),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/runs?status=not_a_status`, {
+          headers: { Cookie: cookie },
+        })
+      ).status,
+    ).toBe(400);
+    const stealth1Svg = await fetch(`${baseUrl}/api/progression/card.svg?stealth=1`, {
+      headers: { Cookie: cookie },
+    });
+    expect(stealth1Svg.status).toBe(200);
+    expect(await stealth1Svg.text()).not.toMatch(/\bsmithing\b|\bwarding\b/i);
+
+    // Preview repo does not persist; deleteRepo cleans repos.json; per-stage cloud override blocked
+    const previewDir = createTempDir('gs-preview-');
+    try {
+      const prevRes = await fetch(`${baseUrl}/api/repos/preview`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: previewDir }),
+      });
+      expect(prevRes.status).toBe(200);
+      expect(server.db.getRepoByPath(fs.realpathSync(previewDir))).toBeNull();
+
+      const addRes = await fetch(`${baseUrl}/api/repos`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: previewDir, name: 'del-me' }),
+      });
+      const { repo } = (await addRes.json()) as { repo: { id: string } };
+      await fetch(`${baseUrl}/api/repos/${repo.id}`, {
+        method: 'DELETE',
+        headers: { Cookie: cookie },
+      });
+      const cfg = JSON.parse(fs.readFileSync(path.join(homeDir, 'repos.json'), 'utf8')) as {
+        repos: Array<{ id: string }>;
+      };
+      expect(cfg.repos.some((r) => r.id === repo.id)).toBe(false);
+
+      server.orchestrator.savePreset({
+        id: 'stage-cloud-override',
+        definition: {
+          version: 1,
+          id: 'stage-cloud-override',
+          name: 'Cloud Override',
+          stages: [{ id: 's1', label: 'S1', kind: 'agent', runtime: 'claude' }],
+        },
+      });
+      const reAdd = server.orchestrator.addRepo({ path: previewDir, name: 'iron-stage-repo' });
+      const blocked = await fetch(`${baseUrl}/api/runs`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          repoId: reAdd.id,
+          presetId: 'stage-cloud-override',
+          runtime: 'mock',
+          ironmanMode: 'standard',
+          prompt: 'should fail',
+        }),
+      });
+      expect(blocked.status).toBe(403);
+    } finally {
+      fs.rmSync(previewDir, { recursive: true, force: true });
+    }
+
+    // Re-seeding demo data after archiving all repos must not throw UNIQUE constraint errors
+    server.db.deleteRepo(server.db.listRepos(true)[0]!.id);
+    const seeded = server.orchestrator.seedDemoData();
+    const demoRun1 = seeded.runs.find((r) => r.id === 'demo-run-001');
+    expect(demoRun1?.totalCostUsd).toBeCloseTo(0.1209, 4);
+    for (const r of server.db.listRepos(true)) {
+      server.db.archiveRepo(r.id, true);
+    }
+    expect(() => server.orchestrator.seedDemoData()).not.toThrow();
+  });
+
+  it('returns 403 on static path traversal and missing Host header', async () => {
+    const res = await server.app.request('http://127.0.0.1/api/health');
+    expect(res.status).toBe(403);
+
+    const staticDir = createTempDir('gs-static-');
+    const staticHome = createTempDir('gs-static-home-');
+    fs.writeFileSync(path.join(staticDir, 'index.html'), '<html>ok</html>');
+    const srv = createGridstoneServer({
+      homeDir: staticHome,
+      staticDir,
+      host: '127.0.0.1',
+      port: 0,
+      manageLockFile: false,
+    });
+    const info = await srv.start();
+    try {
+      const statusCode = await new Promise<number>((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: info.port,
+            path: '/..%2f..%2fetc%2fpasswd',
+            method: 'GET',
+            headers: { Host: `127.0.0.1:${info.port}` },
+          },
+          (r) => {
+            r.resume();
+            r.on('end', () => resolve(r.statusCode ?? 0));
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      });
+      expect(statusCode).toBe(403);
+    } finally {
+      await srv.stop();
+      fs.rmSync(staticDir, { recursive: true, force: true });
+      fs.rmSync(staticHome, { recursive: true, force: true });
     }
   });
 });

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   type ApprovalMode,
@@ -29,6 +30,7 @@ import {
   type XpEvent,
   detectRepoStack,
   generateId,
+  redactObject,
   redactSecrets,
   safeSpawn,
   scanWorkspace,
@@ -71,11 +73,44 @@ import {
   runDoctor,
 } from '@gridstone/runtimes';
 
+export class BadRequestError extends Error {
+  readonly status = 400;
+  readonly code: string;
+  constructor(message: string, code = 'BAD_REQUEST') {
+    super(message);
+    this.name = 'BadRequestError';
+    this.code = code;
+  }
+}
+
+export class NotFoundError extends Error {
+  readonly status = 404;
+  readonly code: string;
+  constructor(message: string, code = 'NOT_FOUND') {
+    super(message);
+    this.name = 'NotFoundError';
+    this.code = code;
+  }
+}
+
+export class ConflictError extends Error {
+  readonly status = 409;
+  readonly code: string;
+  constructor(message: string, code = 'CONFLICT') {
+    super(message);
+    this.name = 'ConflictError';
+    this.code = code;
+  }
+}
+
 export interface ActiveRunHandle {
   runId: string;
   runner: PipelineRunner;
   promise: Promise<void>;
   stageDbIds: Map<string, string>;
+  stageRuntimes: Map<string, RuntimeId>;
+  stageTurnHadUsage: Map<string, boolean>;
+  planMarkdownBuffer: string;
 }
 
 interface PendingPermissionWaiter {
@@ -136,6 +171,15 @@ export interface DailyCostPoint {
   inputTokens: number;
   outputTokens: number;
   entryCount: number;
+}
+
+function expandLeadingTilde(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === '~') return os.homedir();
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return path.join(os.homedir(), trimmed.slice(2));
+  }
+  return trimmed;
 }
 
 function isGitRepoDir(dirPath: string): boolean {
@@ -272,10 +316,16 @@ export class GridstoneOrchestrator {
     worktreeMode?: WorktreeMode;
     commands?: Record<string, string[]>;
   }): RepoRecord {
-    const canonicalPath = fs.realpathSync(path.resolve(input.path));
+    const resolvedInput = path.resolve(expandLeadingTilde(input.path));
+    let canonicalPath: string;
+    try {
+      canonicalPath = fs.realpathSync(resolvedInput);
+    } catch {
+      throw new NotFoundError(`Repository path does not exist: ${resolvedInput}`);
+    }
     const stat = fs.statSync(canonicalPath);
     if (!stat.isDirectory()) {
-      throw new Error(`Repository path is not a directory: ${canonicalPath}`);
+      throw new BadRequestError(`Repository path is not a directory: ${canonicalPath}`);
     }
 
     const existing = this.db.getRepoByPath(canonicalPath);
@@ -306,6 +356,47 @@ export class GridstoneOrchestrator {
 
     this.syncRepoIntoGlobalConfig(repo);
     return repo;
+  }
+
+  previewRepo(rawPath: string) {
+    const resolvedInput = path.resolve(expandLeadingTilde(rawPath));
+    let canonicalPath: string;
+    try {
+      canonicalPath = fs.realpathSync(resolvedInput);
+    } catch {
+      throw new NotFoundError(`Repository path does not exist: ${resolvedInput}`);
+    }
+    const stat = fs.statSync(canonicalPath);
+    if (!stat.isDirectory()) {
+      throw new BadRequestError(`Repository path is not a directory: ${canonicalPath}`);
+    }
+    const stack = detectRepoStack(canonicalPath);
+    const effective = this.configManager.resolveEffectiveRepoConfig(canonicalPath, {
+      stackProfile: stack,
+      trustedLocalHash: null,
+    });
+    return {
+      path: canonicalPath,
+      name: path.basename(canonicalPath),
+      defaultBranch: stack.defaultBranch || 'main',
+      isGitRepo: isGitRepoDir(canonicalPath),
+      registered: this.db.getRepoByPath(canonicalPath) !== null,
+      stack,
+      trustStatus: effective.trustStatus,
+    };
+  }
+
+  private removeRepoFromGlobalConfig(id: string, repoPath?: string): void {
+    try {
+      const cfg = this.configManager.readReposConfig();
+      const filtered = cfg.repos.filter((r) => r.id !== id && (!repoPath || r.path !== repoPath));
+      if (filtered.length !== cfg.repos.length) {
+        cfg.repos = filtered;
+        this.configManager.writeReposConfig(cfg);
+      }
+    } catch {
+      // Keep DB deletion authoritative even if global config cannot be updated.
+    }
   }
 
   private syncRepoIntoGlobalConfig(repo: RepoRecord): void {
@@ -350,9 +441,9 @@ export class GridstoneOrchestrator {
   async cloneRepo(url: string, targetParent: string, folderName?: string): Promise<RepoRecord> {
     const trimmedUrl = url.trim();
     if (!/^https:\/\/|^git@|^ssh:\/\//.test(trimmedUrl)) {
-      throw new Error('Clone URL must use https://, git@, or ssh:// scheme');
+      throw new BadRequestError('Clone URL must use https://, git@, or ssh:// scheme');
     }
-    const resolvedParent = path.resolve(targetParent);
+    const resolvedParent = path.resolve(expandLeadingTilde(targetParent));
     fs.mkdirSync(resolvedParent, { recursive: true });
     const realParent = fs.realpathSync(resolvedParent);
     const derivedName =
@@ -364,7 +455,7 @@ export class GridstoneOrchestrator {
       'repo';
     const safeName = derivedName.replace(/[^A-Za-z0-9._-]/g, '-');
     if (!safeName || safeName === '.' || safeName === '..' || safeName.startsWith('-')) {
-      throw new Error(`Invalid clone folder name: "${derivedName}"`);
+      throw new BadRequestError(`Invalid clone folder name: "${derivedName}"`);
     }
     const destPath = path.join(realParent, safeName);
 
@@ -439,7 +530,9 @@ export class GridstoneOrchestrator {
       return repo;
     }
     if (status?.localHash && hashToStore.toLowerCase() !== status.localHash.toLowerCase()) {
-      throw new Error('Provided trust hash does not match current .gridstone.json executable hash');
+      throw new ConflictError(
+        'Provided trust hash does not match current .gridstone.json executable hash',
+      );
     }
     const updated = this.db.updateRepoTrust(id, hashToStore, Date.now());
     this.db.appendEvent({
@@ -451,7 +544,12 @@ export class GridstoneOrchestrator {
   }
 
   deleteRepo(id: string): boolean {
-    return this.db.deleteRepo(id);
+    const existing = this.db.getRepo(id);
+    const deleted = this.db.deleteRepo(id);
+    if (deleted) {
+      this.removeRepoFromGlobalConfig(id, existing?.path);
+    }
+    return deleted;
   }
 
   // ---------------------------------------------------------------------------
@@ -534,7 +632,9 @@ export class GridstoneOrchestrator {
     const id = input.id?.trim() || def.id;
     const existing = this.db.getPreset(id);
     if (existing?.source === 'builtin') {
-      throw new Error(`Cannot overwrite built-in preset "${id}". Save with a custom id instead.`);
+      throw new ConflictError(
+        `Cannot overwrite built-in preset "${id}". Save with a custom id instead.`,
+      );
     }
     const normalizedDef: PipelineDefinition = {
       ...def,
@@ -559,7 +659,7 @@ export class GridstoneOrchestrator {
     const existing = this.db.getPreset(id);
     if (!existing) return false;
     if (existing.source === 'builtin') {
-      throw new Error(`Cannot delete built-in preset "${id}"`);
+      throw new ConflictError(`Cannot delete built-in preset "${id}"`);
     }
     return this.db.deletePreset(id);
   }
@@ -583,7 +683,7 @@ export class GridstoneOrchestrator {
     budgetUsd?: number | null;
   }): BankPreset {
     if (!this.db.getPreset(input.pipelinePresetId)) {
-      throw new Error(`Unknown pipeline preset: "${input.pipelinePresetId}"`);
+      throw new NotFoundError(`Unknown pipeline preset: "${input.pipelinePresetId}"`);
     }
     return this.db.upsertBankPreset({
       id: input.id?.trim() || generateId(),
@@ -632,7 +732,7 @@ export class GridstoneOrchestrator {
   async launchRun(input: LaunchRunInput): Promise<RunRecord> {
     const repo = this.db.getRepo(input.repoId);
     if (!repo) {
-      throw new Error(`Repository not found: ${input.repoId}`);
+      throw new NotFoundError(`Repository not found: ${input.repoId}`);
     }
 
     const bank = input.bankPresetId ? this.db.getBankPreset(input.bankPresetId) : null;
@@ -641,7 +741,7 @@ export class GridstoneOrchestrator {
     const presetId = input.presetId ?? bank?.pipelinePresetId ?? 'quick-strike';
     const presetRecord = this.db.getPreset(presetId);
     if (!presetRecord) {
-      throw new Error(`Pipeline preset not found: ${presetId}`);
+      throw new NotFoundError(`Pipeline preset not found: ${presetId}`);
     }
 
     const validatedPipeline = parsePipeline(presetRecord.definitionYaml, 'yaml');
@@ -671,9 +771,17 @@ export class GridstoneOrchestrator {
       effectiveConfig?.budgetUsd ??
       5.0;
 
-    // Enforce Ironman local-only barrier BEFORE creating or launching run
+    // Enforce Ironman local-only barrier on default and every per-stage runtime BEFORE launching
     if (ironmanMode !== 'none') {
-      assertIronmanAllowed(runtime, { ironmanMode: true });
+      assertIronmanAllowed(runtime, { ironmanMode: true, model: model ?? undefined });
+      for (const stageDef of validatedPipeline.ordered) {
+        if (stageDef.runtime && stageDef.runtime !== '${run.runtime}') {
+          assertIronmanAllowed(stageDef.runtime, {
+            ironmanMode: true,
+            model: stageDef.model ?? model ?? undefined,
+          });
+        }
+      }
     }
 
     const runId = generateId();
@@ -693,6 +801,7 @@ export class GridstoneOrchestrator {
       worktreeMode === 'git-worktree' &&
       isGitRepoDir(repo.path);
 
+    let worktreeFallbackReason: string | null = null;
     if (wantsWorktree) {
       try {
         const wtRoot = path.join(this.homeDir, 'worktrees', sanitizeSlug(repo.name));
@@ -705,9 +814,14 @@ export class GridstoneOrchestrator {
         });
         worktreePath = info.path;
         baseCommit = info.commit;
-      } catch {
-        // Fallback to repo checkout if worktree cannot be created (e.g., empty unborn repo)
+      } catch (err) {
+        // Fallback to primary checkout only when worktree creation fails (e.g. unborn repo),
+        // and emit a loud warning event so the operator knows the checkout is shared.
+        worktreeFallbackReason = redactSecrets(err instanceof Error ? err.message : String(err));
         worktreePath = repo.path;
+        console.warn(
+          `[gridstone] Worktree creation failed for repo "${repo.name}" (${runId}); falling back to primary checkout: ${worktreeFallbackReason}`,
+        );
       }
     } else if (isGitRepoDir(worktreePath)) {
       try {
@@ -771,11 +885,34 @@ export class GridstoneOrchestrator {
       },
     });
 
+    if (worktreeFallbackReason) {
+      this.db.appendEvent({
+        runId,
+        kind: 'system',
+        level: 'warn',
+        payload: {
+          type: 'worktree_fallback',
+          repoId: repo.id,
+          worktreePath,
+          reason: worktreeFallbackReason,
+        },
+      });
+    }
+
     const runner = new PipelineRunner();
+    const stageRuntimes = new Map<string, RuntimeId>();
+    for (const stageDef of validatedPipeline.ordered) {
+      const stageRuntime: RuntimeId =
+        stageDef.runtime && stageDef.runtime !== '${run.runtime}' ? stageDef.runtime : runtime;
+      stageRuntimes.set(stageDef.id, stageRuntime);
+    }
     const handle: ActiveRunHandle = {
       runId,
       runner,
       stageDbIds,
+      stageRuntimes,
+      stageTurnHadUsage: new Map(),
+      planMarkdownBuffer: '',
       promise: Promise.resolve(),
     };
     this.activeRuns.set(runId, handle);
@@ -821,6 +958,95 @@ export class GridstoneOrchestrator {
     const { run, repo, pipeline, worktreePath, runtime, model, ironmanMode } = ctx;
 
     try {
+      const gitChangedFiles = async (): Promise<readonly string[]> => {
+        if (ctx.changedFiles) {
+          return ctx.changedFiles;
+        }
+        if (!isGitRepoDir(worktreePath)) {
+          return [];
+        }
+        const files = new Set<string>();
+        const diffArgs = run.baseCommit
+          ? ['diff', '--name-only', run.baseCommit, '--']
+          : ['diff', '--name-only', 'HEAD', '--'];
+        const diffRes = await safeSpawn('git', diffArgs, { cwd: worktreePath, timeoutMs: 10_000 });
+        if (diffRes.exitCode === 0) {
+          for (const line of diffRes.stdout.split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (trimmed) files.add(trimmed);
+          }
+        }
+        const untrackedRes = await safeSpawn(
+          'git',
+          ['ls-files', '--others', '--exclude-standard'],
+          { cwd: worktreePath, timeoutMs: 10_000 },
+        );
+        if (untrackedRes.exitCode === 0) {
+          for (const line of untrackedRes.stdout.split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (trimmed) files.add(trimmed);
+          }
+        }
+        return [...files];
+      };
+
+      const gitRepoFiles = async (): Promise<readonly string[]> => {
+        if (!isGitRepoDir(worktreePath)) {
+          return [];
+        }
+        const res = await safeSpawn('git', ['ls-files'], {
+          cwd: worktreePath,
+          timeoutMs: 10_000,
+          maxOutputBytes: 2 * 1024 * 1024,
+        });
+        if (res.exitCode !== 0) {
+          return [];
+        }
+        return res.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean);
+      };
+
+      const gitDiff = async (): Promise<{ diffStat: string; diffText: string }> => {
+        if (!isGitRepoDir(worktreePath)) {
+          return { diffStat: '', diffText: '' };
+        }
+        const baseRef = run.baseCommit ?? 'HEAD';
+        const [statRes, textRes] = await Promise.all([
+          safeSpawn('git', ['diff', '--stat', baseRef, '--'], {
+            cwd: worktreePath,
+            timeoutMs: 15_000,
+          }),
+          safeSpawn('git', ['diff', baseRef, '--'], {
+            cwd: worktreePath,
+            timeoutMs: 15_000,
+          }),
+        ]);
+        return {
+          diffStat: statRes.exitCode === 0 ? redactSecrets(statRes.stdout) : '',
+          diffText: textRes.exitCode === 0 ? redactSecrets(textRes.stdout) : '',
+        };
+      };
+
+      const getRunArtifacts = async (): Promise<readonly string[]> => {
+        const list = [...(ctx.artifacts ?? [])];
+        const artifactsDir = path.join(worktreePath, '.gridstone', 'artifacts');
+        if (fs.existsSync(artifactsDir)) {
+          try {
+            for (const entry of fs.readdirSync(artifactsDir)) {
+              const full = path.join(artifactsDir, entry);
+              if (fs.statSync(full).isFile() && !list.includes(full)) {
+                list.push(full);
+              }
+            }
+          } catch {
+            // Ignore unreadable artifacts dir.
+          }
+        }
+        return list;
+      };
+
       const result = await handle.runner.run({
         pipeline,
         runId: run.id,
@@ -832,7 +1058,11 @@ export class GridstoneOrchestrator {
         ironmanMode: ironmanMode !== 'none',
         branch: run.branch ?? undefined,
         changedFiles: ctx.changedFiles,
+        getChangedFiles: gitChangedFiles,
+        getRepoFiles: gitRepoFiles,
+        getDiff: gitDiff,
         artifacts: ctx.artifacts,
+        getArtifacts: getRunArtifacts,
         commandRegistry: ctx.commandRegistry,
         commandExecutor: async (argv, cwd, signal) => {
           const executable = argv[0];
@@ -871,7 +1101,15 @@ export class GridstoneOrchestrator {
         },
         resolveAdapter: (rid) => {
           if (ironmanMode !== 'none') {
-            assertIronmanAllowed(rid, { ironmanMode: true });
+            const rawStageModel = ctx.pipeline.ordered.find((s) => s.runtime === rid)?.model;
+            const resolvedModel =
+              rawStageModel && rawStageModel !== '${run.model}'
+                ? rawStageModel
+                : (ctx.model ?? undefined);
+            assertIronmanAllowed(rid, {
+              ironmanMode: true,
+              model: resolvedModel,
+            });
           }
           return this.runtimeRegistry.get(rid);
         },
@@ -943,6 +1181,7 @@ export class GridstoneOrchestrator {
         onPermissionRequest: async (req) => {
           const permId = generateId();
           const stageDbId = handle.stageDbIds.get(req.stageId) ?? null;
+          const redactedInput = redactObject(req.input);
           const perm = this.db.createPermission({
             id: permId,
             runId: run.id,
@@ -953,8 +1192,8 @@ export class GridstoneOrchestrator {
             detail: {
               requestId: req.requestId,
               toolName: req.toolName,
-              summary: req.summary,
-              input: req.input,
+              summary: redactSecrets(req.summary),
+              input: redactedInput,
               riskLevel: req.riskLevel,
             },
           });
@@ -965,6 +1204,15 @@ export class GridstoneOrchestrator {
             kind: 'permission',
             level: 'warn',
             payload: { type: 'permission_requested', permission: perm },
+          });
+          void this.notifications.dispatch({
+            event: 'permission_requested',
+            runId: run.id,
+            repo: repo.name,
+            status: 'waiting_approval',
+            title: `Tool approval needed: ${req.toolName}`,
+            body: `${repo.name} — ${redactSecrets(req.summary)}`,
+            urgency: req.riskLevel === 'high' ? 'critical' : 'normal',
           });
 
           return new Promise((resolve) => {
@@ -1009,19 +1257,62 @@ export class GridstoneOrchestrator {
         totalCostUsd: result.totalCostUsd,
         totalInputTokens: result.totalInputTokens,
         totalOutputTokens: result.totalOutputTokens,
+        ...(handle.planMarkdownBuffer ? { planMarkdown: handle.planMarkdownBuffer } : {}),
         errorSummary: result.errorSummary ? redactSecrets(result.errorSummary) : null,
         finishedAt: Date.now(),
       });
 
+      const changedAfterRun = await gitChangedFiles();
+      const diffAfterRun = await gitDiff();
       if (result.status === 'completed') {
-        this.awardVerifiedRunXp(run, repo, result.totalCostUsd);
+        this.awardVerifiedRunXp(run, repo, result.totalCostUsd, {
+          runtime,
+          stages: [...result.stages.values()],
+          changedFiles: changedAfterRun,
+          hasDiff: diffAfterRun.diffText.trim().length > 0,
+        });
+      }
+
+      if (result.status === 'completed') {
+        void this.notifications.dispatch({
+          event: 'run_completed',
+          runId: run.id,
+          repo: repo.name,
+          status: 'completed',
+          title: `Run completed: ${run.title}`,
+          body: `${repo.name} finished in ${(result.durationMs / 1000).toFixed(1)}s ($${result.totalCostUsd.toFixed(4)})`,
+          urgency: 'normal',
+        });
+      } else if (result.status === 'failed' || result.status === 'circuit_open') {
+        void this.notifications.dispatch({
+          event: result.status === 'circuit_open' ? 'circuit_breaker' : 'run_failed',
+          runId: run.id,
+          repo: repo.name,
+          status: result.status,
+          title:
+            result.status === 'circuit_open'
+              ? `Circuit breaker opened: ${run.title}`
+              : `Run failed: ${run.title}`,
+          body: result.errorSummary ? redactSecrets(result.errorSummary) : repo.name,
+          urgency: 'critical',
+        });
       }
 
       if (ironmanMode !== 'none') {
+        const hasVerifyFailure = [...result.stages.values()].some(
+          (st) =>
+            (st.lane === 'verify' || st.stageId.startsWith('verify')) &&
+            st.status !== 'completed' &&
+            st.status !== 'skipped',
+        );
         this.ironman.recordRun({
           runId: run.id,
           inferenceEgressBytes: 0,
-          ciPassed: result.status === 'completed',
+          ciPassed:
+            result.status === 'completed' &&
+            runtime !== 'mock' &&
+            run.presetId !== 'review-only' &&
+            !hasVerifyFailure,
           driftTripped: result.status === 'circuit_open',
         });
       }
@@ -1060,15 +1351,27 @@ export class GridstoneOrchestrator {
 
     switch (ev.type) {
       case 'stage_started': {
+        handle.stageRuntimes.set(ev.stageId, ev.runtime);
+        handle.stageTurnHadUsage.set(ev.stageId, false);
         if (stageDbId) {
-          this.db.updateStage(stageDbId, { status: 'running', startedAt: ev.ts });
+          this.db.updateStage(stageDbId, {
+            status: 'running',
+            ...(ev.model !== undefined ? { model: ev.model } : {}),
+            startedAt: ev.ts,
+          });
         }
         this.db.appendEvent({
           runId: run.id,
           stageId: stageDbId,
           kind: 'stage_state',
           level: 'info',
-          payload: { stageKey: ev.stageId, label: ev.label, lane: ev.lane, status: 'running' },
+          payload: {
+            stageKey: ev.stageId,
+            label: ev.label,
+            lane: ev.lane,
+            runtime: ev.runtime,
+            status: 'running',
+          },
           ts: ev.ts,
         });
         break;
@@ -1106,11 +1409,15 @@ export class GridstoneOrchestrator {
         break;
       }
       case 'stage_completed': {
+        if (ev.stageId === 'plan' && handle.planMarkdownBuffer) {
+          this.db.updateRun(run.id, { planMarkdown: handle.planMarkdownBuffer });
+        }
         if (stageDbId) {
           this.db.updateStage(stageDbId, {
             status: 'completed',
             turnsUsed: ev.turnsUsed,
             costUsd: ev.costUsd,
+            ...(ev.output ? { output: redactObject(ev.output) } : {}),
             finishedAt: ev.ts,
           });
         }
@@ -1131,6 +1438,9 @@ export class GridstoneOrchestrator {
       }
       case 'stage_failed':
       case 'stage_cancelled': {
+        if (ev.stageId === 'plan' && handle.planMarkdownBuffer) {
+          this.db.updateRun(run.id, { planMarkdown: handle.planMarkdownBuffer });
+        }
         const nextStatus = ev.type === 'stage_failed' ? 'failed' : 'cancelled';
         if (stageDbId) {
           this.db.updateStage(stageDbId, {
@@ -1155,24 +1465,23 @@ export class GridstoneOrchestrator {
       }
       case 'agent_event': {
         const ae = ev.event;
+        const stageRuntime = handle.stageRuntimes.get(ev.stageId) ?? run.runtimeDefault;
         if (ae.type === 'session_init' && stageDbId) {
           this.db.updateStage(stageDbId, { sessionId: ae.sessionId, model: ae.model });
         }
         if (ae.type === 'text_delta') {
+          const safeText = redactSecrets(ae.text);
           this.db.appendEvent({
             runId: run.id,
             stageId: stageDbId,
             kind: 'log',
             level: 'info',
-            payload: { type: 'text_delta', text: redactSecrets(ae.text), stageKey: ev.stageId },
+            payload: { type: 'text_delta', text: safeText, stageKey: ev.stageId },
             ts: ev.ts,
           });
-          // Accumulate plan text when inside plan stage
+          // Buffer plan text in memory instead of doing synchronous DB read/write per token.
           if (ev.stageId === 'plan') {
-            const current = this.db.getRun(run.id);
-            this.db.updateRun(run.id, {
-              planMarkdown: `${current?.planMarkdown ?? ''}${redactSecrets(ae.text)}`,
-            });
+            handle.planMarkdownBuffer += safeText;
           }
         } else if (ae.type === 'thinking_delta') {
           this.db.appendEvent({
@@ -1192,7 +1501,7 @@ export class GridstoneOrchestrator {
             payload: {
               toolCallId: ae.toolCallId,
               toolName: ae.toolName,
-              input: ae.input,
+              input: redactObject(ae.input),
               stageKey: ev.stageId,
             },
             ts: ev.ts,
@@ -1214,12 +1523,13 @@ export class GridstoneOrchestrator {
             ts: ev.ts,
           });
         } else if (ae.type === 'usage_update') {
+          handle.stageTurnHadUsage.set(ev.stageId, true);
           const entry = this.db.recordCostEntry({
             runId: run.id,
             stageId: stageDbId,
             repoId: repo.id,
-            runtime: run.runtimeDefault,
-            model: ae.usage.model ?? run.modelDefault ?? run.runtimeDefault,
+            runtime: stageRuntime,
+            model: ae.usage.model ?? run.modelDefault ?? stageRuntime,
             inputTokens: ae.usage.inputTokens,
             outputTokens: ae.usage.outputTokens,
             cacheReadTokens: ae.usage.cacheReadTokens ?? 0,
@@ -1237,6 +1547,38 @@ export class GridstoneOrchestrator {
             payload: { entry },
             ts: ev.ts,
           });
+        } else if (ae.type === 'turn_complete') {
+          const hadUsage = handle.stageTurnHadUsage.get(ev.stageId) ?? false;
+          handle.stageTurnHadUsage.set(ev.stageId, false);
+          if (
+            !hadUsage &&
+            ae.usage &&
+            ((ae.usage.costUsd ?? 0) > 0 || ae.usage.inputTokens > 0 || ae.usage.outputTokens > 0)
+          ) {
+            const entry = this.db.recordCostEntry({
+              runId: run.id,
+              stageId: stageDbId,
+              repoId: repo.id,
+              runtime: stageRuntime,
+              model: ae.usage.model ?? run.modelDefault ?? stageRuntime,
+              inputTokens: ae.usage.inputTokens,
+              outputTokens: ae.usage.outputTokens,
+              cacheReadTokens: ae.usage.cacheReadTokens ?? 0,
+              cacheWriteTokens: ae.usage.cacheWriteTokens ?? 0,
+              costUsd: ae.usage.costUsd ?? 0,
+              source: ae.usage.costSource,
+              pricingVersion: 'v1',
+              ts: ev.ts,
+            });
+            this.db.appendEvent({
+              runId: run.id,
+              stageId: stageDbId,
+              kind: 'cost',
+              level: 'info',
+              payload: { entry },
+              ts: ev.ts,
+            });
+          }
         } else if (ae.type === 'error') {
           this.db.appendEvent({
             runId: run.id,
@@ -1301,6 +1643,30 @@ export class GridstoneOrchestrator {
         });
         break;
       }
+      case 'pr_watch_result': {
+        if (ev.outcome.prNumber !== undefined || ev.outcome.prUrl !== undefined) {
+          this.db.updateRun(run.id, {
+            ...(ev.outcome.prNumber !== undefined ? { prNumber: ev.outcome.prNumber } : {}),
+            ...(ev.outcome.prUrl !== undefined ? { prUrl: ev.outcome.prUrl } : {}),
+          });
+        }
+        this.db.appendEvent({
+          runId: run.id,
+          stageId: stageDbId,
+          kind: 'guardrail',
+          level: ev.outcome.ok ? 'info' : 'warn',
+          payload: {
+            type: 'pr_watch_result',
+            stageKey: ev.stageId,
+            outcome: {
+              ...ev.outcome,
+              summary: redactSecrets(ev.outcome.summary),
+            },
+          },
+          ts: ev.ts,
+        });
+        break;
+      }
       case 'circuit_breaker_tripped': {
         this.db.appendEvent({
           runId: run.id,
@@ -1335,7 +1701,32 @@ export class GridstoneOrchestrator {
     }
   }
 
-  private awardVerifiedRunXp(run: RunRecord, repo: RepoRecord, totalCostUsd: number): void {
+  private awardVerifiedRunXp(
+    run: RunRecord,
+    repo: RepoRecord,
+    totalCostUsd: number,
+    evidence: {
+      runtime: RuntimeId;
+      stages: ReadonlyArray<{ stageId: string; lane: string; status: string }>;
+      changedFiles: readonly string[];
+      hasDiff: boolean;
+    },
+  ): void {
+    const hasFailedVerify = evidence.stages.some(
+      (st) =>
+        (st.lane === 'verify' || st.stageId.startsWith('verify')) &&
+        st.status !== 'completed' &&
+        st.status !== 'skipped',
+    );
+    const hasRealChanges = evidence.changedFiles.length > 0 || evidence.hasDiff;
+    const isMock = evidence.runtime === 'mock' || run.runtimeDefault === 'mock';
+    const isReviewOnly = run.presetId === 'review-only';
+    const ciPassed = !isMock && !isReviewOnly && !hasFailedVerify && hasRealChanges;
+
+    if (!ciPassed) {
+      return;
+    }
+
     const mergeSha =
       run.baseCommit ?? crypto.createHash('sha256').update(run.id).digest('hex').slice(0, 12);
     const actions = [
@@ -1345,7 +1736,7 @@ export class GridstoneOrchestrator {
           action: 'full_quest_green',
           repoId: repo.id,
           mergeSha,
-          ciPassed: true,
+          ciPassed,
         },
         { runId: run.id, runStatus: 'completed', evidenceRef: `run:${run.id}` },
       ),
@@ -1361,7 +1752,7 @@ export class GridstoneOrchestrator {
             repoId: repo.id,
             headSha: mergeSha,
             underBudget: true,
-            ciPassed: true,
+            ciPassed,
           },
           { runId: run.id, runStatus: 'completed', evidenceRef: `budget:${run.id}` },
         ),
@@ -1378,7 +1769,7 @@ export class GridstoneOrchestrator {
             repoId: repo.id,
             headSha: mergeSha,
             inferenceEgressBytes: 0,
-            ciPassed: true,
+            ciPassed,
           },
           { runId: run.id, runStatus: 'completed', evidenceRef: `ironman:${run.id}` },
         ),
@@ -1555,10 +1946,22 @@ export class GridstoneOrchestrator {
 
   async rewindRun(runId: string, checkpointId: string) {
     const run = this.db.getRun(runId);
-    if (!run) throw new Error(`Run not found: ${runId}`);
+    if (!run) throw new NotFoundError(`Run not found: ${runId}`);
+    if (
+      this.activeRuns.has(runId) ||
+      run.status === 'running' ||
+      run.status === 'waiting_approval' ||
+      run.status === 'queued'
+    ) {
+      throw new ConflictError(`Cannot rewind run "${runId}" while it is active (${run.status})`);
+    }
     const worktreePath = run.worktreePath;
     if (!worktreePath || !isGitRepoDir(worktreePath)) {
-      throw new Error('Run does not have a git worktree to rewind');
+      throw new BadRequestError('Run does not have a git worktree to rewind');
+    }
+    const cp = this.db.getCheckpoint(checkpointId);
+    if (cp && cp.runId !== run.id) {
+      throw new BadRequestError(`Checkpoint "${checkpointId}" does not belong to run "${runId}"`);
     }
     const result = await this.checkpointManager.rewindToCheckpoint({
       runId,
@@ -1576,32 +1979,36 @@ export class GridstoneOrchestrator {
 
   async forkRun(runId: string, input: ForkRunInput): Promise<RunRecord> {
     const parent = this.db.getRun(runId);
-    if (!parent) throw new Error(`Parent run not found: ${runId}`);
+    if (!parent) throw new NotFoundError(`Parent run not found: ${runId}`);
     const repo = this.db.getRepo(parent.repoId);
-    if (!repo) throw new Error(`Repository not found: ${parent.repoId}`);
+    if (!repo) throw new NotFoundError(`Repository not found: ${parent.repoId}`);
 
     const cp = this.db.getCheckpoint(input.checkpointId);
+    if (!cp) {
+      throw new NotFoundError(`Checkpoint not found: ${input.checkpointId}`);
+    }
+    if (cp.runId !== parent.id) {
+      throw new BadRequestError(
+        `Checkpoint "${input.checkpointId}" does not belong to parent run "${parent.id}"`,
+      );
+    }
+
     let forkWorktreePath: string | undefined;
     let forkBranch: string | undefined;
 
-    if (cp && isGitRepoDir(repo.path)) {
-      try {
-        const wtRoot = path.join(this.homeDir, 'worktrees', sanitizeSlug(repo.name));
-        fs.mkdirSync(wtRoot, { recursive: true, mode: 0o700 });
-        const target = path.join(wtRoot, `fork-${runId.slice(-6)}-${Date.now()}`);
-        const forked = await this.checkpointManager.forkFromCheckpoint({
-          runId: parent.id,
-          checkpointId: cp.id,
-          repoRoot: repo.path,
-          targetWorktreePath: target,
-          allowedWorktreeParent: wtRoot,
-        });
-        forkWorktreePath = forked.worktreePath;
-        forkBranch = forked.branchName;
-      } catch {
-        // If git ref is synthetic/demo, fall back to launching a child run referencing parent checkpoint
-        forkWorktreePath = undefined;
-      }
+    if (isGitRepoDir(repo.path)) {
+      const wtRoot = path.join(this.homeDir, 'worktrees', sanitizeSlug(repo.name));
+      fs.mkdirSync(wtRoot, { recursive: true, mode: 0o700 });
+      const target = path.join(wtRoot, `fork-${runId.slice(-6)}-${Date.now()}`);
+      const forked = await this.checkpointManager.forkFromCheckpoint({
+        runId: parent.id,
+        checkpointId: cp.id,
+        repoRoot: repo.path,
+        targetWorktreePath: target,
+        allowedWorktreeParent: wtRoot,
+      });
+      forkWorktreePath = forked.worktreePath;
+      forkBranch = forked.branchName;
     }
 
     const runtime = input.runtime ?? parent.runtimeDefault;
@@ -1640,7 +2047,7 @@ export class GridstoneOrchestrator {
 
   async getRunDiff(runId: string): Promise<{ diff: string; baseCommit: string | null }> {
     const run = this.db.getRun(runId);
-    if (!run) throw new Error(`Run not found: ${runId}`);
+    if (!run) throw new NotFoundError(`Run not found: ${runId}`);
     const cwd = run.worktreePath;
     if (!cwd || !fs.existsSync(cwd) || !isGitRepoDir(cwd)) {
       return { diff: '', baseCommit: run.baseCommit };
@@ -1925,10 +2332,13 @@ export class GridstoneOrchestrator {
   // ---------------------------------------------------------------------------
 
   seedDemoData(): { repos: RepoRecord[]; runs: RunRecord[]; bankPresets: BankPreset[] } {
-    const existingRepos = this.db.listRepos();
-    if (existingRepos.length > 0) {
+    const existingRepos = this.db.listRepos(true);
+    const hasDemoRepo = existingRepos.some(
+      (r) => r.id === 'demo-acme-api' || r.id === 'demo-forge-web' || r.id === 'demo-vault-cli',
+    );
+    if (existingRepos.length > 0 || hasDemoRepo) {
       return {
-        repos: existingRepos,
+        repos: this.db.listRepos(false),
         runs: this.db.listRuns({ limit: 50 }),
         bankPresets: this.db.listBankPresets(),
       };
@@ -2124,6 +2534,11 @@ export class GridstoneOrchestrator {
       pricingVersion: 'v1',
       ts: now - 86_400_000,
     });
+    this.db.updateRun(run1.id, {
+      totalCostUsd: 0.1209,
+      totalInputTokens: 18500,
+      totalOutputTokens: 4200,
+    });
     this.db.recordCostEntry({
       runId: run2.id,
       stageId: 'demo-stage-1',
@@ -2138,6 +2553,11 @@ export class GridstoneOrchestrator {
       source: 'local_free',
       pricingVersion: 'v1',
       ts: now - 850_000,
+    });
+    this.db.updateRun(run2.id, {
+      totalCostUsd: 0,
+      totalInputTokens: 4200,
+      totalOutputTokens: 1100,
     });
 
     // Seed modest authentic skill XP
@@ -2162,7 +2582,11 @@ export class GridstoneOrchestrator {
       rewardXp: 650,
     });
 
-    return { repos, runs: [run1, run2], bankPresets };
+    return {
+      repos,
+      runs: [this.db.getRun(run1.id) ?? run1, this.db.getRun(run2.id) ?? run2],
+      bankPresets,
+    };
   }
 
   async stopAll(): Promise<void> {

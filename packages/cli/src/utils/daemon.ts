@@ -10,7 +10,12 @@ export interface DaemonLockInfo {
   readonly port: number;
   readonly token: string;
   readonly url: string;
-  readonly startedAt?: number;
+  readonly startedAt?: number | string;
+}
+
+export function formatHttpUrl(host: string, port: number): string {
+  const hostPart = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+  return `http://${hostPart}:${port}`;
 }
 
 export function resolveHomeDir(explicitHome?: string): string {
@@ -39,7 +44,7 @@ export function readDaemonLock(homeDir: string): DaemonLockInfo | null {
           ? parsed.localToken
           : '';
     const url =
-      typeof parsed.url === 'string' && parsed.url ? parsed.url : `http://${host}:${port}`;
+      typeof parsed.url === 'string' && parsed.url ? parsed.url : formatHttpUrl(host, port);
     if (!token) {
       return null;
     }
@@ -49,7 +54,10 @@ export function readDaemonLock(homeDir: string): DaemonLockInfo | null {
       port,
       token,
       url,
-      startedAt: typeof parsed.startedAt === 'number' ? parsed.startedAt : undefined,
+      startedAt:
+        typeof parsed.startedAt === 'number' || typeof parsed.startedAt === 'string'
+          ? parsed.startedAt
+          : undefined,
     };
   } catch {
     return null;
@@ -65,9 +73,8 @@ export function writeDaemonLock(homeDir: string, info: DaemonLockInfo): string {
     host: info.host,
     port: info.port,
     token: info.token,
-    localToken: info.token,
     url: info.url,
-    startedAt: info.startedAt ?? Date.now(),
+    startedAt: info.startedAt ?? new Date().toISOString(),
   };
   fs.writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, {
     encoding: 'utf8',
@@ -106,11 +113,15 @@ export function isProcessAlive(pid: number): boolean {
  * `100.64.0.0/10` (`100.64.0.0` – `100.127.255.255`).
  */
 export function isTailscaleIpv4(address: string): boolean {
-  const parts = address.split('.').map((p) => Number(p));
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+  const parts = address.trim().split('.');
+  if (parts.length !== 4 || parts.some((p) => !/^\d{1,3}$/.test(p))) {
     return false;
   }
-  const [a, b] = parts;
+  const octets = parts.map((p) => Number(p));
+  if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return false;
+  }
+  const [a, b] = octets;
   return a === 100 && b !== undefined && b >= 64 && b <= 127;
 }
 
@@ -148,18 +159,18 @@ export function openInBrowser(url: string): void {
     return;
   }
 
-  const bin =
-    process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? null : 'xdg-open';
-  if (!bin) {
-    return;
-  }
-
+  const urlStr = parsed.toString();
   try {
-    const child = spawn(bin, ['--', parsed.toString()], {
-      shell: false,
-      stdio: 'ignore',
-      detached: true,
-    });
+    const child =
+      process.platform === 'darwin'
+        ? spawn('open', ['--', urlStr], { shell: false, stdio: 'ignore', detached: true })
+        : process.platform === 'win32'
+          ? spawn('cmd', ['/c', 'start', '', urlStr], {
+              shell: false,
+              stdio: 'ignore',
+              detached: true,
+            })
+          : spawn('xdg-open', [urlStr], { shell: false, stdio: 'ignore', detached: true });
     child.on('error', () => {
       // Non-fatal in headless environments.
     });

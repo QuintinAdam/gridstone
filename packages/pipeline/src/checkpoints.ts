@@ -3,12 +3,13 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { CheckpointRecord, RuntimeId } from '@gridstone/core';
+import { type CheckpointRecord, type RuntimeId, sanitizeChildEnv } from '@gridstone/core';
 
 const SAFE_SLUG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SAFE_BRANCH_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 const SHA_PATTERN = /^[0-9a-f]{40,64}$/i;
 const REF_PREFIX = 'refs/gridstone/checkpoints';
+const SAFETY_REF_PREFIX = 'refs/gridstone/safety';
 
 export interface GitCommandResult {
   readonly stdout: string;
@@ -67,7 +68,7 @@ interface CheckpointCommitMeta {
 }
 
 function assertSafeSlug(value: string, fieldName: string): string {
-  if (!SAFE_SLUG_PATTERN.test(value) || value.includes('..')) {
+  if (!SAFE_SLUG_PATTERN.test(value) || value.includes('..') || value.endsWith('.lock')) {
     throw new Error(`Invalid ${fieldName}: "${value}". Must match ${SAFE_SLUG_PATTERN.source}`);
   }
   return value;
@@ -100,14 +101,51 @@ function isContainedWithin(childPath: string, parentPath: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-function buildSanitizedEnv(overrides?: Record<string, string>): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, ...(overrides ?? {}) };
-  for (const key of Object.keys(env)) {
-    if (key.toUpperCase().startsWith('GRIDSTONE_')) {
-      delete env[key];
+function buildSanitizedEnv(overrides?: Record<string, string>): Record<string, string> {
+  return {
+    ...sanitizeChildEnv(),
+    ...(overrides ?? {}),
+  };
+}
+
+function pathExistsOrSymlink(targetPath: string): boolean {
+  try {
+    fs.lstatSync(targetPath);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return false;
     }
+    throw err;
   }
-  return env;
+}
+
+async function resolveGitIdentityEnv(worktreePath: string): Promise<Record<string, string>> {
+  const overrides: Record<string, string> = {};
+  const configuredName = await runGit(['config', '--get', 'user.name'], worktreePath);
+  const configuredEmail = await runGit(['config', '--get', 'user.email'], worktreePath);
+  const authorName =
+    process.env.GIT_AUTHOR_NAME?.trim() || configuredName.stdout.trim() || 'Gridstone';
+  const authorEmail =
+    process.env.GIT_AUTHOR_EMAIL?.trim() || configuredEmail.stdout.trim() || 'gridstone@local';
+  const committerName =
+    process.env.GIT_COMMITTER_NAME?.trim() || configuredName.stdout.trim() || 'Gridstone';
+  const committerEmail =
+    process.env.GIT_COMMITTER_EMAIL?.trim() || configuredEmail.stdout.trim() || 'gridstone@local';
+
+  if (!process.env.GIT_AUTHOR_NAME?.trim() && !configuredName.stdout.trim()) {
+    overrides.GIT_AUTHOR_NAME = authorName;
+  }
+  if (!process.env.GIT_AUTHOR_EMAIL?.trim() && !configuredEmail.stdout.trim()) {
+    overrides.GIT_AUTHOR_EMAIL = authorEmail;
+  }
+  if (!process.env.GIT_COMMITTER_NAME?.trim() && !configuredName.stdout.trim()) {
+    overrides.GIT_COMMITTER_NAME = committerName;
+  }
+  if (!process.env.GIT_COMMITTER_EMAIL?.trim() && !configuredEmail.stdout.trim()) {
+    overrides.GIT_COMMITTER_EMAIL = committerEmail;
+  }
+  return overrides;
 }
 
 function runGit(
@@ -277,9 +315,11 @@ export class CheckpointManager {
       };
 
       const message = `gridstone checkpoint ${runId}/${checkpointId}\n\nGridstone-Meta: ${JSON.stringify(meta)}`;
+      const identityEnv = await resolveGitIdentityEnv(worktreePath);
       const gitCommitSha = await execGit(
         ['commit-tree', gitTreeSha, '-p', headSha, '-m', message],
         worktreePath,
+        identityEnv,
       );
 
       const gitRef = `${REF_PREFIX}/${runId}/${checkpointId}`;
@@ -391,13 +431,53 @@ export class CheckpointManager {
   }
 
   async rewindToCheckpoint(options: RewindCheckpointOptions): Promise<RewindCheckpointResult> {
+    const safeRunId = assertSafeSlug(options.runId, 'runId');
     const worktreePath = this.resolveWorktreePath(options.worktreePath);
-    const checkpoint = await this.getCheckpoint(options.runId, options.checkpointId, worktreePath);
+    const checkpoint = await this.getCheckpoint(safeRunId, options.checkpointId, worktreePath);
     if (!checkpoint) {
-      throw new Error(`Checkpoint not found: ${options.runId}/${options.checkpointId}`);
+      throw new Error(`Checkpoint not found: ${safeRunId}/${options.checkpointId}`);
     }
 
-    await execGit(['read-tree', '--reset', '-u', checkpoint.gitTreeSha], worktreePath);
+    const headSha = await execGit(['rev-parse', '--verify', 'HEAD'], worktreePath);
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gridstone-rewind-'));
+    const safetyIndexPath = path.join(tmpDir, 'safety-index');
+    const safetyEnv = { GIT_INDEX_FILE: safetyIndexPath };
+
+    try {
+      // Snapshot current working tree (including post-checkpoint untracked files) to a safety ref
+      // before mutating anything on disk.
+      await execGit(['read-tree', 'HEAD'], worktreePath, safetyEnv);
+      await execGit(['add', '-A', '--', '.'], worktreePath, safetyEnv);
+      const safetyTreeSha = await execGit(['write-tree'], worktreePath, safetyEnv);
+      const safetyId = `pre-rewind-${Date.now()}-${randomUUID().slice(0, 8)}`;
+      const identityEnv = await resolveGitIdentityEnv(worktreePath);
+      const safetyCommitSha = await execGit(
+        [
+          'commit-tree',
+          safetyTreeSha,
+          '-p',
+          headSha,
+          '-m',
+          `gridstone safety snapshot before rewind to ${safeRunId}/${checkpoint.id}`,
+        ],
+        worktreePath,
+        identityEnv,
+      );
+      await execGit(
+        ['update-ref', '--', `${SAFETY_REF_PREFIX}/${safeRunId}/${safetyId}`, safetyCommitSha],
+        worktreePath,
+      );
+
+      // Transition working tree from safetyTree -> checkpoint.gitTreeSha using the temp index so
+      // post-checkpoint untracked files are removed and the real .git/index is left untouched.
+      await execGit(
+        ['read-tree', '-u', '-m', safetyTreeSha, checkpoint.gitTreeSha],
+        worktreePath,
+        safetyEnv,
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
 
     return {
       checkpoint,
@@ -438,7 +518,7 @@ export class CheckpointManager {
     if (isContainedWithin(resolvedTarget, gitDir)) {
       throw new Error(`Fork worktree path must not reside inside .git: ${resolvedTarget}`);
     }
-    if (fs.existsSync(resolvedTarget)) {
+    if (pathExistsOrSymlink(resolvedTarget)) {
       throw new Error(`Fork target worktree path already exists: ${resolvedTarget}`);
     }
 

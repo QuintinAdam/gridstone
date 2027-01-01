@@ -41,24 +41,35 @@ export async function runExportCardCommand(
   const settings = config.readSettings();
   const dbPath = path.join(homeDir, 'state.db');
 
-  const db = new StateDb(dbPath);
   let svg: string;
-  try {
-    const skillRows = db.listSkillsXp();
-    const skills = skillRows.map((row) => buildSkillProgress(row.skillId, row.xp, row.updatedAt));
-    const collectionRows = db.listCollectionLog();
-    const collectionUnlocked = collectionRows.filter((item) => item.unlockCount > 0).length;
+  if (fs.existsSync(dbPath)) {
+    const db = new StateDb(dbPath);
+    try {
+      const skillRows = db.listSkillsXp();
+      const skills = skillRows.map((row) => buildSkillProgress(row.skillId, row.xp, row.updatedAt));
+      const collectionRows = db.listCollectionLog();
+      const collectionUnlocked = collectionRows.filter((item) => item.unlockCount > 0).length;
 
+      svg = renderSkillCardSvg({
+        handle,
+        skills,
+        collectionUnlocked,
+        ironmanMode: settings.ironmanMode,
+        theme,
+        stealth,
+      });
+    } finally {
+      db.close();
+    }
+  } else {
     svg = renderSkillCardSvg({
       handle,
-      skills,
-      collectionUnlocked,
+      skills: [],
+      collectionUnlocked: 0,
       ironmanMode: settings.ironmanMode,
       theme,
       stealth,
     });
-  } finally {
-    db.close();
   }
 
   fs.mkdirSync(path.dirname(outPath), { recursive: true });

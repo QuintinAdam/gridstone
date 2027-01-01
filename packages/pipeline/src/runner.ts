@@ -1,21 +1,21 @@
-import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import type {
-  ApprovalMode,
-  CheckpointRecord,
-  DriftCheckResult,
-  NormalizedAgentEvent,
-  PermissionCategory,
-  PermissionDecision,
-  PiiAuditResult,
-  PipelineDefinition,
-  PipelineStageDef,
-  RunStatus,
-  RuntimeAdapter,
-  RuntimeId,
-  StageStatus,
-  TodoReconcileResult,
-  TurnHandle,
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  type ApprovalMode,
+  type CheckpointRecord,
+  type DriftCheckResult,
+  type NormalizedAgentEvent,
+  type PermissionCategory,
+  type PermissionDecision,
+  type PiiAuditResult,
+  type PipelineDefinition,
+  type PipelineStageDef,
+  type RunStatus,
+  type RuntimeAdapter,
+  type RuntimeId,
+  type StageStatus,
+  type TodoReconcileResult,
+  type TurnHandle,
+  safeSpawn,
 } from '@gridstone/core';
 import type { CheckpointManager } from './checkpoints.js';
 import {
@@ -170,6 +170,7 @@ export type PipelineEvent =
       readonly lane: string;
       readonly turnsUsed: number;
       readonly costUsd: number;
+      readonly output?: Record<string, unknown> | null;
       readonly ts: number;
     }
   | {
@@ -277,6 +278,7 @@ export interface PipelineRunOptions {
   readonly onEvent?: (event: PipelineEvent) => void;
   readonly nowFn?: () => number;
   readonly signal?: AbortSignal;
+  readonly maxConcurrency?: number;
 }
 
 export interface PipelineRunResult {
@@ -299,17 +301,11 @@ function isValidatedPipeline(
   return 'definition' in input && 'levels' in input && 'ordered' in input;
 }
 
-function buildSanitizedEnv(overrides?: Record<string, string>): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, ...(overrides ?? {}) };
-  for (const key of Object.keys(env)) {
-    if (key.toUpperCase().startsWith('GRIDSTONE_')) {
-      delete env[key];
-    }
-  }
-  return env;
-}
+const DEFAULT_MAX_CONCURRENCY = 4;
+const DEFAULT_COMMAND_TIMEOUT_MS = 120_000;
+const DEFAULT_COMMAND_MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 
-function defaultCommandExecutor(
+async function defaultCommandExecutor(
   argv: string[],
   cwd: string,
   signal: AbortSignal,
@@ -317,49 +313,98 @@ function defaultCommandExecutor(
   const startedAt = Date.now();
   const executable = argv[0];
   if (!executable) {
-    return Promise.resolve({
+    return {
       argv: [],
       exitCode: 1,
       stdout: '',
       stderr: 'Empty command argv',
       durationMs: 0,
-    });
+    };
   }
 
-  return new Promise((resolve) => {
-    const child = spawn(executable, argv.slice(1), {
+  try {
+    const res = await safeSpawn(executable, argv.slice(1), {
       cwd,
-      env: buildSanitizedEnv(),
-      shell: false,
-      stdio: ['ignore', 'pipe', 'pipe'],
       signal,
+      timeoutMs: DEFAULT_COMMAND_TIMEOUT_MS,
+      maxOutputBytes: DEFAULT_COMMAND_MAX_OUTPUT_BYTES,
     });
+    return {
+      argv: [...argv],
+      exitCode: res.timedOut ? 124 : (res.exitCode ?? 1),
+      stdout: res.stdout,
+      stderr: res.timedOut && !res.stderr.trim() ? 'Command timed out' : res.stderr,
+      durationMs: res.durationMs,
+    };
+  } catch (err) {
+    return {
+      argv: [...argv],
+      exitCode: 1,
+      stdout: '',
+      stderr: err instanceof Error ? err.message : String(err),
+      durationMs: Date.now() - startedAt,
+    };
+  }
+}
 
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<void>,
+): Promise<PromiseSettledResult<void>[]> {
+  const effectiveLimit = Math.max(1, Math.min(limit, items.length || 1));
+  const results = new Array<PromiseSettledResult<void>>(items.length);
+  let nextIdx = 0;
 
-    child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
-    child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
+  const workers = Array.from({ length: effectiveLimit }, async () => {
+    while (nextIdx < items.length) {
+      const idx = nextIdx;
+      nextIdx += 1;
+      const item = items[idx]!;
+      try {
+        await fn(item);
+        results[idx] = { status: 'fulfilled', value: undefined };
+      } catch (reason) {
+        results[idx] = { status: 'rejected', reason };
+      }
+    }
+  });
 
-    child.on('error', (err) => {
-      resolve({
-        argv: [...argv],
-        exitCode: 1,
-        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-        stderr: err.message,
-        durationMs: Date.now() - startedAt,
-      });
-    });
+  await Promise.allSettled(workers);
+  return results;
+}
 
-    child.on('close', (code) => {
-      resolve({
-        argv: [...argv],
-        exitCode: code ?? 1,
-        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-        stderr: Buffer.concat(stderrChunks).toString('utf8'),
-        durationMs: Date.now() - startedAt,
-      });
-    });
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  onAbortValue: () => T,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      resolve(onAbortValue());
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
   });
 }
 
@@ -389,7 +434,7 @@ function resolveStageModel(
 }
 
 function isMediaArtifactPath(filePath: string): boolean {
-  return /\.(png|jpe?g|mp4|mov|webm|mkv|m4v|avi)$/i.test(filePath);
+  return /\.(png|jpe?g|webp|gif|mp4|mov|webm|mkv|m4v|avi)$/i.test(filePath);
 }
 
 function getArtifactFilePath(artifact: ArtifactDescriptor | string): string | null {
@@ -402,7 +447,42 @@ function getArtifactFilePath(artifact: ArtifactDescriptor | string): string | nu
   return null;
 }
 
-function deduplicateReviewFindings(stageOutputs: ReadonlyMap<string, Record<string, unknown>>): {
+function extractFindingsFromText(finalText: string): unknown[] {
+  const candidates: string[] = [];
+  const trimmed = finalText.trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    candidates.push(trimmed);
+  }
+  const fencePattern = /```(?:json)?\s*([\s\S]*?)```/gi;
+  for (const match of finalText.matchAll(fencePattern)) {
+    if (match[1]?.trim()) {
+      candidates.push(match[1].trim());
+    }
+  }
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed;
+      }
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        Array.isArray((parsed as { findings?: unknown }).findings)
+      ) {
+        return (parsed as { findings: unknown[] }).findings;
+      }
+    } catch {
+      // Plain text or non-JSON fenced block — ignore gracefully.
+    }
+  }
+  return [];
+}
+
+function deduplicateReviewFindings(
+  stageOutputs: ReadonlyMap<string, Record<string, unknown>>,
+  upstreamStageIds?: readonly string[],
+): {
   findings: Record<string, unknown>[];
   dedupedCount: number;
 } {
@@ -410,11 +490,24 @@ function deduplicateReviewFindings(stageOutputs: ReadonlyMap<string, Record<stri
   const unique: Record<string, unknown>[] = [];
   let total = 0;
 
-  for (const output of stageOutputs.values()) {
-    const rawFindings = output.findings;
-    if (!Array.isArray(rawFindings)) {
-      continue;
+  const outputsToScan: Record<string, unknown>[] = [];
+  if (upstreamStageIds && upstreamStageIds.length > 0) {
+    for (const depId of upstreamStageIds) {
+      const out = stageOutputs.get(depId);
+      if (out) {
+        outputsToScan.push(out);
+      }
     }
+  } else {
+    outputsToScan.push(...stageOutputs.values());
+  }
+
+  for (const output of outputsToScan) {
+    const rawFindings = Array.isArray(output.findings)
+      ? output.findings
+      : typeof output.finalText === 'string'
+        ? extractFindingsFromText(output.finalText)
+        : [];
     for (const item of rawFindings) {
       if (!item || typeof item !== 'object') {
         continue;
@@ -446,7 +539,7 @@ function deduplicateReviewFindings(stageOutputs: ReadonlyMap<string, Record<stri
  */
 export class PipelineRunner {
   private readonly activeTurns = new Map<string, TurnHandle>();
-  private readonly abortController = new AbortController();
+  private abortController = new AbortController();
   private cancelReason?: string;
 
   /**
@@ -493,8 +586,17 @@ export class PipelineRunner {
   }
 
   async run(options: PipelineRunOptions): Promise<PipelineRunResult> {
+    // Reset runner cancellation state so instances are safely reusable across runs.
+    this.abortController = new AbortController();
+    this.cancelReason = undefined;
+    this.activeTurns.clear();
+
     const nowFn = options.nowFn ?? (() => Date.now());
     const runStartedAt = nowFn();
+    const maxConcurrency = Math.max(
+      1,
+      Math.floor(options.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY),
+    );
 
     const validated = isValidatedPipeline(options.pipeline)
       ? options.pipeline
@@ -543,6 +645,7 @@ export class PipelineRunner {
     const stageResults = new Map<string, StageExecutionResult>();
     const stageStatuses = new Map<string, StageStatus>();
     const stageOutputs = new Map<string, Record<string, unknown>>();
+    const failedAncestors = new Map<string, 'failed' | 'cancelled'>();
     const checkpoints: CheckpointRecord[] = [];
     const guardrails: GuardrailOutcome[] = [];
 
@@ -662,21 +765,35 @@ export class PipelineRunner {
         return;
       }
 
-      // Evaluate dependency failures/cancellations unless `when.previousStageStatus` matches them.
+      // Evaluate direct and transitive dependency failures/cancellations unless
+      // `when.previousStageStatus` explicitly opts into handling them.
       const needs = stage.needs ?? [];
       const failedOrCancelledDeps = needs.filter((depId) => {
         const status = stageStatuses.get(depId);
-        return status === 'failed' || status === 'cancelled';
+        return status === 'failed' || status === 'cancelled' || failedAncestors.has(depId);
       });
+      const getEffectiveDepStatus = (depId: string): StageStatus | undefined => {
+        const raw = stageStatuses.get(depId);
+        if (raw === 'failed' || raw === 'cancelled') {
+          return raw;
+        }
+        return failedAncestors.get(depId) ?? raw;
+      };
       const handlesFailedDep =
         failedOrCancelledDeps.length > 0 &&
         Boolean(
           stage.when?.previousStageStatus?.some((allowed) =>
-            failedOrCancelledDeps.some((depId) => stageStatuses.get(depId) === allowed),
+            failedOrCancelledDeps.some((depId) => getEffectiveDepStatus(depId) === allowed),
           ),
         );
 
       if (failedOrCancelledDeps.length > 0 && !handlesFailedDep) {
+        const propagatedCause = failedOrCancelledDeps.some(
+          (depId) => getEffectiveDepStatus(depId) === 'failed',
+        )
+          ? 'failed'
+          : 'cancelled';
+        failedAncestors.set(stage.id, propagatedCause);
         const skipReasons = [
           `Upstream stage(s) did not complete: ${failedOrCancelledDeps.join(', ')}`,
         ];
@@ -715,12 +832,21 @@ export class PipelineRunner {
           stage.when.hasFiles ? getRepoFiles() : [],
           stage.when.hasArtifacts ? getArtifacts() : [],
         ]);
+        const effectiveStatuses = new Map(stageStatuses);
+        if (handlesFailedDep) {
+          for (const depId of failedOrCancelledDeps) {
+            const cause = getEffectiveDepStatus(depId);
+            if (cause) {
+              effectiveStatuses.set(depId, cause);
+            }
+          }
+        }
         const whenResult = shouldRunStage(stage, {
           changedFiles,
           repoFiles,
           artifacts,
           branch: options.branch,
-          stageStatuses,
+          stageStatuses: effectiveStatuses,
         });
         if (!whenResult.matched) {
           stageResults.set(stage.id, {
@@ -765,25 +891,6 @@ export class PipelineRunner {
         ts: stageStartedAt,
       });
 
-      if (stage.checkpointBefore && options.checkpointManager) {
-        const cp = await options.checkpointManager.createCheckpoint({
-          runId: options.runId,
-          worktreePath: options.worktreePath,
-          stageId: stage.id,
-          label: `before-${stage.id}`,
-          runtime: runtimeId,
-        });
-        checkpoints.push(cp);
-        emit({
-          type: 'checkpoint_created',
-          runId: options.runId,
-          stageId: stage.id,
-          phase: 'before',
-          checkpoint: cp,
-          ts: nowFn(),
-        });
-      }
-
       let status: StageStatus = 'completed';
       let sessionId: string | undefined;
       let turnsUsed = 0;
@@ -794,6 +901,25 @@ export class PipelineRunner {
       let errorMsg: string | undefined;
 
       try {
+        if (stage.checkpointBefore && options.checkpointManager) {
+          const cp = await options.checkpointManager.createCheckpoint({
+            runId: options.runId,
+            worktreePath: options.worktreePath,
+            stageId: stage.id,
+            label: `before-${stage.id}`,
+            runtime: runtimeId,
+          });
+          checkpoints.push(cp);
+          emit({
+            type: 'checkpoint_created',
+            runId: options.runId,
+            stageId: stage.id,
+            phase: 'before',
+            checkpoint: cp,
+            ts: nowFn(),
+          });
+        }
+
         if (stage.kind === 'gate') {
           const category = stage.gate?.type ?? 'custom_gate';
           stageStatuses.set(stage.id, 'waiting_approval');
@@ -809,14 +935,18 @@ export class PipelineRunner {
           if (!options.onGate) {
             throw new Error(`No onGate handler registered for gate stage "${stage.id}"`);
           }
-          const decision = await options.onGate({
-            runId: options.runId,
-            stageId: stage.id,
-            label: stage.label,
-            category,
-            notify: stage.gate?.notify ?? true,
-            signal: this.abortController.signal,
-          });
+          const decision = await raceWithAbort<GateDecision>(
+            options.onGate({
+              runId: options.runId,
+              stageId: stage.id,
+              label: stage.label,
+              category,
+              notify: stage.gate?.notify ?? true,
+              signal: this.abortController.signal,
+            }),
+            this.abortController.signal,
+            () => ({ decision: 'cancel', note: this.cancelReason ?? 'cancelled' }),
+          );
           output = { decision: decision.decision, note: decision.note ?? null };
           if (decision.decision === 'cancel' || this.abortController.signal.aborted) {
             status = 'cancelled';
@@ -875,18 +1005,27 @@ export class PipelineRunner {
 
           let outcome: GuardrailOutcome;
           if (options.onGuardrail) {
-            outcome = await options.onGuardrail({
-              runId: options.runId,
-              stage,
-              worktreePath: options.worktreePath,
-              planMarkdown,
-              changedFiles,
-              diffStat: diff.diffStat,
-              diffText: diff.diffText,
-              artifacts,
-              stageOutputs,
-              signal: this.abortController.signal,
-            });
+            outcome = await raceWithAbort(
+              options.onGuardrail({
+                runId: options.runId,
+                stage,
+                worktreePath: options.worktreePath,
+                planMarkdown,
+                changedFiles,
+                diffStat: diff.diffStat,
+                diffText: diff.diffText,
+                artifacts,
+                stageOutputs,
+                signal: this.abortController.signal,
+              }),
+              this.abortController.signal,
+              () => ({
+                ok: false,
+                type: guardrailType,
+                result: { cancelled: true },
+                summary: this.cancelReason ?? 'cancelled',
+              }),
+            );
           } else if (guardrailType === 'drift_checker') {
             const driftResult = await checkDrift({
               planMarkdown,
@@ -930,6 +1069,9 @@ export class PipelineRunner {
               results.push(audit);
             }
             const flagged = results.filter((r) => !r.clean).length;
+            const warnings = results
+              .map((r) => (r as PiiAuditResult & { warning?: string }).warning)
+              .filter((w): w is string => Boolean(w));
             outcome = {
               ok: flagged === 0,
               type: 'screenshot_pii_audit',
@@ -937,10 +1079,12 @@ export class PipelineRunner {
               summary:
                 flagged === 0
                   ? `Audited ${results.length} media artifact(s); no PII detected.`
-                  : `Flagged ${flagged}/${results.length} media artifact(s) for PII review.`,
+                  : warnings.length > 0
+                    ? `Flagged ${flagged}/${results.length} media artifact(s): ${warnings.join(' ')}`
+                    : `Flagged ${flagged}/${results.length} media artifact(s) for PII review.`,
             };
           } else {
-            const deduped = deduplicateReviewFindings(stageOutputs);
+            const deduped = deduplicateReviewFindings(stageOutputs, stage.needs);
             outcome = {
               ok: true,
               type: 'review_dedupe',
@@ -966,14 +1110,21 @@ export class PipelineRunner {
         } else if (stage.kind === 'pr_watch') {
           const artifacts = await getArtifacts();
           const outcome: PrWatchOutcome = options.onPrWatch
-            ? await options.onPrWatch({
-                runId: options.runId,
-                stage,
-                worktreePath: options.worktreePath,
-                branch: options.branch,
-                artifacts,
-                signal: this.abortController.signal,
-              })
+            ? await raceWithAbort(
+                options.onPrWatch({
+                  runId: options.runId,
+                  stage,
+                  worktreePath: options.worktreePath,
+                  branch: options.branch,
+                  artifacts,
+                  signal: this.abortController.signal,
+                }),
+                this.abortController.signal,
+                () => ({
+                  ok: false,
+                  summary: this.cancelReason ?? 'cancelled',
+                }),
+              )
             : {
                 ok: true,
                 summary: 'PR Watch skipped (no onPrWatch handler configured).',
@@ -1041,6 +1192,9 @@ export class PipelineRunner {
               { name: string; input: Record<string, unknown> }
             >();
             let finalText = '';
+            let turnHadUsageUpdate = false;
+            const turnToolDigests: string[] = [];
+            let lastTurnSignature: string | null = null;
 
             try {
               for await (const event of handle.events) {
@@ -1064,6 +1218,9 @@ export class PipelineRunner {
                 } else if (event.type === 'tool_end') {
                   const started = pendingToolInputs.get(event.toolCallId);
                   pendingToolInputs.delete(event.toolCallId);
+                  turnToolDigests.push(
+                    `${event.toolName}:${JSON.stringify(started?.input ?? {})}:${event.outputPreview.slice(0, 200)}`,
+                  );
                   const breakerStatus = stageBreaker.recordToolCall(
                     event.toolName,
                     started?.input ?? {},
@@ -1078,23 +1235,8 @@ export class PipelineRunner {
                 } else if (event.type === 'permission_request') {
                   if (options.onPermissionRequest) {
                     const abortSignal = this.abortController.signal;
-                    const decision = await new Promise<PermissionDecision>((resolve, reject) => {
-                      let settled = false;
-                      const onAbort = () => {
-                        if (settled) return;
-                        settled = true;
-                        resolve({
-                          requestId: event.requestId,
-                          decision: 'deny',
-                          reason: this.cancelReason ?? 'cancelled',
-                        });
-                      };
-                      if (abortSignal.aborted) {
-                        onAbort();
-                        return;
-                      }
-                      abortSignal.addEventListener('abort', onAbort, { once: true });
-                      options.onPermissionRequest!({
+                    const decision = await raceWithAbort<PermissionDecision>(
+                      options.onPermissionRequest({
                         runId: options.runId,
                         stageId: stage.id,
                         requestId: event.requestId,
@@ -1103,21 +1245,14 @@ export class PipelineRunner {
                         input: event.input,
                         riskLevel: event.riskLevel,
                         signal: abortSignal,
-                      }).then(
-                        (res) => {
-                          if (settled) return;
-                          settled = true;
-                          abortSignal.removeEventListener('abort', onAbort);
-                          resolve(res);
-                        },
-                        (err) => {
-                          if (settled) return;
-                          settled = true;
-                          abortSignal.removeEventListener('abort', onAbort);
-                          reject(err);
-                        },
-                      );
-                    });
+                      }),
+                      abortSignal,
+                      () => ({
+                        requestId: event.requestId,
+                        decision: 'deny',
+                        reason: this.cancelReason ?? 'cancelled',
+                      }),
+                    );
                     await handle.respondToPermission(decision);
                   } else {
                     await handle.respondToPermission({
@@ -1126,6 +1261,7 @@ export class PipelineRunner {
                     });
                   }
                 } else if (event.type === 'usage_update') {
+                  turnHadUsageUpdate = true;
                   stageInputTokens += event.usage.inputTokens;
                   stageOutputTokens += event.usage.outputTokens;
                   totalInputTokens += event.usage.inputTokens;
@@ -1149,9 +1285,9 @@ export class PipelineRunner {
                   if (event.finalText) {
                     finalText = event.finalText;
                   }
-                  if (event.usage) {
+                  if (event.usage && !turnHadUsageUpdate) {
                     const deltaCost = event.usage.costUsd ?? 0;
-                    if (stageCostUsd === 0 && deltaCost > 0) {
+                    if (deltaCost > 0) {
                       stageCostUsd += deltaCost;
                       totalCostUsd += deltaCost;
                       const costCheck = runCostBreaker.recordCost(deltaCost);
@@ -1162,17 +1298,26 @@ export class PipelineRunner {
                         break;
                       }
                     }
-                    if (stageInputTokens === 0 && event.usage.inputTokens > 0) {
+                    if (event.usage.inputTokens > 0) {
                       stageInputTokens += event.usage.inputTokens;
                       totalInputTokens += event.usage.inputTokens;
                     }
-                    if (stageOutputTokens === 0 && event.usage.outputTokens > 0) {
+                    if (event.usage.outputTokens > 0) {
                       stageOutputTokens += event.usage.outputTokens;
                       totalOutputTokens += event.usage.outputTokens;
                     }
                   }
+                  turnHadUsageUpdate = false;
 
-                  const turnCheck = stageBreaker.recordTurn({ hasProgress: true });
+                  const turnSignature = createHash('sha256')
+                    .update(`${finalText}\n${turnToolDigests.join('|')}`)
+                    .digest('hex');
+                  const hasProgress =
+                    lastTurnSignature === null || turnSignature !== lastTurnSignature;
+                  lastTurnSignature = turnSignature;
+                  turnToolDigests.length = 0;
+
+                  const turnCheck = stageBreaker.recordTurn({ hasProgress });
                   if (turnCheck.open) {
                     await recordCircuitOpen(stage.id, turnCheck);
                     status = 'cancelled';
@@ -1199,6 +1344,7 @@ export class PipelineRunner {
                 } else if (event.type === 'error' && !event.recoverable) {
                   status = 'failed';
                   errorMsg = event.message;
+                  break;
                 }
               }
             } finally {
@@ -1213,6 +1359,26 @@ export class PipelineRunner {
             }
           }
         }
+
+        if (status === 'completed' && stage.checkpointAfter && options.checkpointManager) {
+          const cp = await options.checkpointManager.createCheckpoint({
+            runId: options.runId,
+            worktreePath: options.worktreePath,
+            stageId: stage.id,
+            label: `after-${stage.id}`,
+            runtime: runtimeId,
+            runtimeSessionId: sessionId ?? null,
+          });
+          checkpoints.push(cp);
+          emit({
+            type: 'checkpoint_created',
+            runId: options.runId,
+            stageId: stage.id,
+            phase: 'after',
+            checkpoint: cp,
+            ts: nowFn(),
+          });
+        }
       } catch (err) {
         if (this.abortController.signal.aborted) {
           status = 'cancelled';
@@ -1221,26 +1387,6 @@ export class PipelineRunner {
           status = 'failed';
           errorMsg = err instanceof Error ? err.message : String(err);
         }
-      }
-
-      if (status === 'completed' && stage.checkpointAfter && options.checkpointManager) {
-        const cp = await options.checkpointManager.createCheckpoint({
-          runId: options.runId,
-          worktreePath: options.worktreePath,
-          stageId: stage.id,
-          label: `after-${stage.id}`,
-          runtime: runtimeId,
-          runtimeSessionId: sessionId ?? null,
-        });
-        checkpoints.push(cp);
-        emit({
-          type: 'checkpoint_created',
-          runId: options.runId,
-          stageId: stage.id,
-          phase: 'after',
-          checkpoint: cp,
-          ts: nowFn(),
-        });
       }
 
       const stageFinishedAt = nowFn();
@@ -1276,9 +1422,11 @@ export class PipelineRunner {
           lane,
           turnsUsed,
           costUsd: stageCostUsd,
+          output,
           ts: stageFinishedAt,
         });
       } else if (status === 'cancelled') {
+        failedAncestors.set(stage.id, 'cancelled');
         emit({
           type: 'stage_cancelled',
           runId: options.runId,
@@ -1288,6 +1436,7 @@ export class PipelineRunner {
           ts: stageFinishedAt,
         });
       } else {
+        failedAncestors.set(stage.id, 'failed');
         if (!lastError && errorMsg) {
           lastError = errorMsg;
         }
@@ -1309,11 +1458,46 @@ export class PipelineRunner {
       ts: runStartedAt,
     });
 
+    const wallClockTimer =
+      runBreakerConfig.maxWallClockMs > 0
+        ? setTimeout(
+            () => {
+              const elapsed = Math.max(0, nowFn() - runStartedAt);
+              void recordCircuitOpen('run', {
+                open: true,
+                reason: 'max_wall_clock',
+                detail: `Elapsed time ${elapsed}ms exceeded maxWallClockMs ${runBreakerConfig.maxWallClockMs}ms`,
+                metrics: runCostBreaker.check().metrics,
+              });
+            },
+            Math.min(runBreakerConfig.maxWallClockMs, 2_147_483_647),
+          )
+        : undefined;
+    wallClockTimer?.unref();
+
     try {
       for (const level of levels) {
-        await Promise.all(level.map((stage) => executeStage(stage)));
+        const settled = await runWithConcurrency(level, maxConcurrency, (stage) =>
+          executeStage(stage),
+        );
+        for (let i = 0; i < settled.length; i += 1) {
+          const outcome = settled[i]!;
+          if (outcome.status === 'rejected') {
+            const stage = level[i]!;
+            const msg =
+              outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+            failedAncestors.set(stage.id, 'failed');
+            stageStatuses.set(stage.id, 'failed');
+            if (!lastError) {
+              lastError = msg;
+            }
+          }
+        }
       }
     } finally {
+      if (wallClockTimer) {
+        clearTimeout(wallClockTimer);
+      }
       if (options.signal) {
         options.signal.removeEventListener('abort', onExternalAbort);
       }

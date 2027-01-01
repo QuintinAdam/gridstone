@@ -8,7 +8,6 @@ import {
   type RuntimeId,
   StateDb,
   detectRepoStack,
-  generateId,
 } from '@gridstone/core';
 import { getBuiltinPreset, parsePipeline, validatePipeline } from '@gridstone/pipeline';
 import { IronmanViolationError, assertIronmanAllowed } from '@gridstone/runtimes';
@@ -163,10 +162,12 @@ export async function runPipelineCommand(
     // Enforce Ironman Mode runtime rules
     if (ironmanMode !== 'none') {
       try {
-        assertIronmanAllowed(runtime);
+        assertIronmanAllowed(runtime, { ironmanMode: true, model: model ?? undefined });
         for (const stage of validated.ordered) {
           if (stage.runtime && stage.runtime !== '${run.runtime}') {
-            assertIronmanAllowed(stage.runtime);
+            const stageModel =
+              stage.model && stage.model !== '${run.model}' ? stage.model : (model ?? undefined);
+            assertIronmanAllowed(stage.runtime, { ironmanMode: true, model: stageModel });
           }
         }
       } catch (err) {
@@ -201,47 +202,87 @@ export async function runPipelineCommand(
     }
 
     if (!repo) {
-      io.stderr(`error: repository "${repoQuery}" must be registered before queuing a run.\n`);
+      io.stderr(`error: repository "${repoQuery}" must be registered before launching a run.\n`);
       return 1;
     }
 
-    const runId = generateId();
-    const title = prompt.trim().split(/\r?\n/)[0]?.slice(0, 80) || `${presetId} run`;
-    db.createRun({
-      id: runId,
-      repoId: repo.id,
-      presetId: validated.definition.id,
-      title,
-      prompt: prompt.trim(),
-      status: 'queued',
-      ironmanMode,
-      runtimeDefault: runtime,
-      modelDefault: model ?? null,
-      budgetUsd: effective.budgetUsd,
-    });
-
-    // If daemon is running, notify it so the run starts immediately.
     const lock = readDaemonLock(homeDir);
-    if (lock && isProcessAlive(lock.pid)) {
-      try {
-        const authRes = await fetch(`${lock.url}/auth/local`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ token: lock.token }),
-        });
-        const cookie = extractSessionCookie(authRes);
-        if (cookie) {
-          await fetch(`${lock.url}/api/runs/${encodeURIComponent(runId)}/start`, {
-            method: 'POST',
-            headers: { cookie },
-          });
-        }
-      } catch {
-        // Non-fatal — run remains cleanly queued in state.db.
-      }
+    if (!lock || !isProcessAlive(lock.pid)) {
+      io.stderr(
+        'error: no running Gridstone daemon found. Run "gridstone start" first, or pass --dry-run to validate locally.\n',
+      );
+      return 1;
     }
 
-    io.stdout(`${s.green('●')} Queued run ${s.bold(runId)}\n`);
+    let cookie: string | null = null;
+    try {
+      const authRes = await fetch(`${lock.url}/auth/local`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: lock.url,
+        },
+        body: JSON.stringify({ token: lock.token }),
+      });
+      if (!authRes.ok) {
+        const body = await authRes.text().catch(() => '');
+        io.stderr(
+          `error: daemon authentication failed (HTTP ${authRes.status})${body ? `: ${body}` : ''}\n`,
+        );
+        return 1;
+      }
+      cookie = extractSessionCookie(authRes);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      io.stderr(`error: failed to reach daemon at ${lock.url}: ${message}\n`);
+      return 1;
+    }
+
+    const headers: Record<string, string> = {
+      'content-type': 'application/json',
+      origin: lock.url,
+    };
+    if (cookie) {
+      headers.cookie = cookie;
+    } else {
+      headers.authorization = `Bearer ${lock.token}`;
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(`${lock.url}/api/runs`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          repoId: repo.id,
+          presetId: validated.definition.id,
+          prompt: prompt.trim(),
+          runtime,
+          ...(model ? { model } : {}),
+          ironmanMode,
+          ...(effective.budgetUsd !== undefined ? { budgetUsd: effective.budgetUsd } : {}),
+        }),
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      io.stderr(`error: failed to submit run to daemon: ${message}\n`);
+      return 1;
+    }
+
+    if (!response.ok) {
+      const body = await response.text().catch(() => '');
+      io.stderr(`error: run launch failed (HTTP ${response.status})${body ? `: ${body}` : ''}\n`);
+      return 1;
+    }
+
+    const payload = (await response.json()) as { run?: { id: string } };
+    const runId = payload.run?.id;
+    if (!runId) {
+      io.stderr('error: daemon did not return a created run id.\n');
+      return 1;
+    }
+
+    io.stdout(`${s.green('●')} Launched run ${s.bold(runId)}\n`);
     io.stdout(`  Repo:    ${repo.name}\n`);
     io.stdout(`  Preset:  ${validated.definition.id}\n`);
     io.stdout(`  Runtime: ${runtime}${model ? ` (${model})` : ''}\n`);

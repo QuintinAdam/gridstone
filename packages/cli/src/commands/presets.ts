@@ -53,7 +53,13 @@ export async function runPresetsCommand(
       if (seen.has(preset.id)) {
         continue;
       }
-      rows.push([s.bold(preset.id), preset.name, preset.source, '-', preset.description]);
+      let stageCount = '-';
+      try {
+        stageCount = String(parsePipeline(preset.definitionYaml, 'auto').definition.stages.length);
+      } catch {
+        stageCount = '?';
+      }
+      rows.push([s.bold(preset.id), preset.name, preset.source, stageCount, preset.description]);
     }
 
     io.stdout(`${formatTable(['ID', 'NAME', 'SOURCE', 'STAGES', 'DESCRIPTION'], rows)}\n`);
@@ -128,6 +134,12 @@ export async function runPresetsCommand(
     }
 
     const definition = validated.definition;
+    if (getBuiltinPreset(definition.id)) {
+      io.stderr(
+        `error: cannot overwrite built-in preset "${definition.id}". Use a custom preset id instead.\n`,
+      );
+      return 1;
+    }
     const hash = computePipelineHash(definition);
     const yamlText = serializePipelineYaml(definition);
 

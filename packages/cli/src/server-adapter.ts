@@ -28,7 +28,7 @@ export async function startServerFromCli(
     port: options.port,
     homeDir: options.gridstoneHome,
     seedDemo: options.seedDemo ?? false,
-    manageLockFile: true,
+    manageLockFile: false,
   });
 
   if (options.stealthMode) {

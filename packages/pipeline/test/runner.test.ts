@@ -428,4 +428,157 @@ describe('PipelineRunner', () => {
     expect(permissionSignal?.aborted).toBe(true);
     expect(result.status).toBe('cancelled');
   });
+
+  it('propagates transitive upstream failures to downstream stages unless opted in', async () => {
+    const repo = makeTempRepo();
+    tempDirs.push(repo);
+
+    const adapter = createStubAdapter('mock', (req) => ({
+      events: emitEvents([
+        {
+          type: 'turn_complete',
+          timestamp: new Date().toISOString(),
+          stopReason: req.prompt.includes('root') ? 'error' : 'completed',
+          durationMs: 1,
+        },
+      ]),
+    }));
+
+    const pipeline: PipelineDefinition = {
+      version: 1,
+      id: 'transitive-fail',
+      name: 'Transitive Fail',
+      stages: [
+        { id: 'root', label: 'Root', kind: 'agent', promptTemplate: 'root' },
+        { id: 'mid', label: 'Mid', kind: 'agent', needs: ['root'] },
+        { id: 'leaf', label: 'Leaf', kind: 'agent', needs: ['mid'] },
+        {
+          id: 'cleanup',
+          label: 'Cleanup',
+          kind: 'agent',
+          needs: ['mid'],
+          when: { previousStageStatus: ['failed'] },
+        },
+      ],
+    };
+
+    const runner = new PipelineRunner();
+    const res = await runner.run({
+      pipeline,
+      runId: 'run-transitive',
+      worktreePath: repo,
+      prompt: 'test',
+      runtimeDefault: 'mock',
+      resolveAdapter: () => adapter,
+    });
+
+    expect(res.status).toBe('failed');
+    expect(res.stages.get('root')?.status).toBe('failed');
+    expect(res.stages.get('mid')?.status).toBe('skipped');
+    expect(res.stages.get('leaf')?.status).toBe('skipped');
+    expect(res.stages.get('cleanup')?.status).toBe('completed');
+  });
+
+  it('respects maxConcurrency, deduplicates JSON findings from stage.needs, preserves multi-turn cost, and is reusable after cancel', async () => {
+    const repo = makeTempRepo();
+    tempDirs.push(repo);
+
+    let active = 0;
+    let peak = 0;
+    const adapter = createStubAdapter('mock', (req) => {
+      const events = (async function* (): AsyncIterable<NormalizedAgentEvent> {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((r) => setTimeout(r, 30));
+        active -= 1;
+
+        const ts = new Date().toISOString();
+        if (req.prompt.includes('r1')) {
+          yield {
+            type: 'turn_complete',
+            timestamp: ts,
+            stopReason: 'completed',
+            finalText: JSON.stringify({
+              findings: [{ file: 'a.ts', line: 1, title: 'Null check' }],
+            }),
+            usage: { inputTokens: 10, outputTokens: 5, costUsd: 0.02, costSource: 'reported' },
+            durationMs: 1,
+          };
+        } else if (req.prompt.includes('r2')) {
+          yield {
+            type: 'usage_update',
+            timestamp: ts,
+            usage: { inputTokens: 10, outputTokens: 5, costUsd: 0.01, costSource: 'reported' },
+          };
+          yield {
+            type: 'turn_complete',
+            timestamp: ts,
+            stopReason: 'completed',
+            finalText:
+              '```json\n{"findings":[{"file":"a.ts","line":1,"title":"Null check"},{"file":"b.ts","line":2,"title":"Leak"}]}\n```',
+            durationMs: 1,
+          };
+          // Second turn emits cost ONLY on turn_complete (must not be dropped!)
+          yield {
+            type: 'turn_complete',
+            timestamp: ts,
+            stopReason: 'completed',
+            usage: { inputTokens: 5, outputTokens: 5, costUsd: 0.03, costSource: 'reported' },
+            durationMs: 1,
+          };
+        } else {
+          yield {
+            type: 'turn_complete',
+            timestamp: ts,
+            stopReason: 'completed',
+            finalText: JSON.stringify({
+              findings: [{ file: 'ignored.ts', line: 9, title: 'Unrelated' }],
+            }),
+            durationMs: 1,
+          };
+        }
+      })();
+      return { events };
+    });
+
+    const pipeline: PipelineDefinition = {
+      version: 1,
+      id: 'concurrency-dedupe',
+      name: 'Concurrency & Dedupe',
+      stages: [
+        { id: 'r1', label: 'R1', kind: 'agent', promptTemplate: 'r1' },
+        { id: 'r2', label: 'R2', kind: 'agent', promptTemplate: 'r2' },
+        { id: 'r3', label: 'R3', kind: 'agent', promptTemplate: 'r3' },
+        {
+          id: 'dedupe',
+          label: 'Dedupe',
+          kind: 'guardrail',
+          needs: ['r1', 'r2'],
+          guardrail: { type: 'review_dedupe' },
+        },
+      ],
+    };
+
+    const runner = new PipelineRunner();
+    // First run cancelled, then runner reused for second run.
+    await runner.cancel('prior cancel');
+    const res = await runner.run({
+      pipeline,
+      runId: 'run-reuse',
+      worktreePath: repo,
+      prompt: 'go',
+      runtimeDefault: 'mock',
+      maxConcurrency: 2,
+      resolveAdapter: () => adapter,
+    });
+
+    expect(res.status).toBe('completed');
+    expect(peak).toBeLessThanOrEqual(2);
+    expect(res.totalCostUsd).toBeCloseTo(0.06, 6);
+    const dedupeOut = res.stages.get('dedupe')?.output?.guardrail as {
+      result: { findings: Array<{ file: string }>; dedupedCount: number };
+    };
+    expect(dedupeOut.result.dedupedCount).toBe(1);
+    expect(dedupeOut.result.findings.map((f) => f.file).sort()).toEqual(['a.ts', 'b.ts']);
+  });
 });

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { RUNTIME_IDS, StateDb } from '@gridstone/core';
+import { createGridstoneServer } from '@gridstone/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   type CliIo,
@@ -12,6 +13,7 @@ import {
   isTailscaleIpv4,
   parseArgs,
   runCli,
+  writeDaemonLock,
 } from '../src/index.js';
 
 function createBufferIo(): { io: CliIo; getStdout: () => string; getStderr: () => string } {
@@ -98,6 +100,22 @@ describe('@gridstone/cli', () => {
       expect(isTailscaleIpv4('100.63.255.255')).toBe(false);
       expect(isTailscaleIpv4('100.128.0.1')).toBe(false);
       expect(isTailscaleIpv4('127.0.0.1')).toBe(false);
+      expect(isTailscaleIpv4('100.64.1.1abc')).toBe(false);
+    });
+
+    it('rejects unknown flags and missing values, and accepts values starting with -', () => {
+      expect(() => parseArgs(['run', '--unknown-flag'])).toThrow(/Unknown flag/);
+      expect(() => parseArgs(['start', '--port'])).toThrow(/requires a value/);
+      const parsed = parseArgs([
+        'run',
+        'repo',
+        '--prompt',
+        '-leading-dash',
+        '--ironman',
+        'hardcore',
+      ]);
+      expect(getStringFlag(parsed.flags, 'prompt')).toBe('-leading-dash');
+      expect(getStringFlag(parsed.flags, 'ironman')).toBe('hardcore');
     });
   });
 
@@ -347,6 +365,120 @@ describe('@gridstone/cli', () => {
       expect(code).toBe(0);
       const svg = fs.readFileSync(outSvg, 'utf8');
       expect(svg).not.toMatch(/\bsmithing\b|\bwarding\b|\bslayer\b|\balchemy\b|\brunecraft/i);
+      // Must not create state.db when it didn't exist before export-card.
+      expect(fs.existsSync(path.join(homeDir, 'state.db'))).toBe(false);
+    });
+  });
+
+  describe('hardening guards', () => {
+    it('refuses overwriting built-in preset IDs and shows stage counts for custom presets', async () => {
+      const exportedPath = path.join(tempRoot, 'builtin-copy.yml');
+      const expBuf = createBufferIo();
+      expect(
+        await runCli(
+          ['presets', 'export', 'quick-strike', '--out', exportedPath, '--home', homeDir],
+          expBuf.io,
+        ),
+      ).toBe(0);
+      const impBuf = createBufferIo();
+      expect(await runCli(['presets', 'import', exportedPath, '--home', homeDir], impBuf.io)).toBe(
+        1,
+      );
+      expect(impBuf.getStderr()).toContain('built-in preset');
+
+      const customYaml = fs
+        .readFileSync(exportedPath, 'utf8')
+        .replace('id: quick-strike', 'id: counted-flow');
+      const customPath = path.join(tempRoot, 'counted.yml');
+      fs.writeFileSync(customPath, customYaml, 'utf8');
+      await runCli(['presets', 'import', customPath, '--home', homeDir], createBufferIo().io);
+      const listBuf = createBufferIo();
+      await runCli(['presets', 'list', '--home', homeDir], listBuf.io);
+      const line = listBuf
+        .getStdout()
+        .split('\n')
+        .find((l) => l.includes('counted-flow'));
+      expect(line).toContain('4');
+    });
+
+    it('rejects non-positive doctor --timeout values', async () => {
+      const buf = createBufferIo();
+      const code = await runCli(['doctor', '--timeout', '0'], buf.io);
+      expect(code).toBe(1);
+      expect(buf.getStderr()).toContain('positive');
+    });
+
+    it('fails clearly on run without daemon and pair --tailscale against loopback daemon', async () => {
+      const repoDir = path.join(tempRoot, 'live-repo');
+      initTempGitRepo(repoDir);
+      await runCli(['add', repoDir, '--name', 'live-repo', '--home', homeDir], createBufferIo().io);
+
+      const noDaemonBuf = createBufferIo();
+      const noDaemonCode = await runCli(
+        ['run', 'live-repo', '--preset', 'quick-strike', '--prompt', 'hi', '--home', homeDir],
+        noDaemonBuf.io,
+      );
+      expect(noDaemonCode).toBe(1);
+      expect(noDaemonBuf.getStderr()).toContain('gridstone start');
+
+      writeDaemonLock(homeDir, {
+        pid: process.pid,
+        host: '127.0.0.1',
+        port: 4370,
+        token: 'tok',
+        url: 'http://127.0.0.1:4370',
+      });
+      const pairBuf = createBufferIo();
+      const pairCode = await runCli(['pair', '--tailscale', '--home', homeDir], pairBuf.io);
+      expect(pairCode).toBe(1);
+      expect(pairBuf.getStderr()).toContain('gridstone start --tailscale');
+    });
+
+    it('submits gridstone run via POST /api/runs when daemon is running', async () => {
+      const srv = createGridstoneServer({
+        homeDir,
+        host: '127.0.0.1',
+        port: 0,
+        manageLockFile: false,
+      });
+      const info = await srv.start();
+      writeDaemonLock(homeDir, {
+        pid: process.pid,
+        host: info.host,
+        port: info.port,
+        token: info.localToken,
+        url: info.url,
+      });
+      try {
+        const repoDir = path.join(tempRoot, 'daemon-repo');
+        initTempGitRepo(repoDir);
+        await runCli(
+          ['add', repoDir, '--name', 'daemon-repo', '--home', homeDir],
+          createBufferIo().io,
+        );
+        const runBuf = createBufferIo();
+        const runCode = await runCli(
+          [
+            'run',
+            'daemon-repo',
+            '--preset',
+            'quick-strike',
+            '--runtime',
+            'mock',
+            '--prompt',
+            'Run via API',
+            '--home',
+            homeDir,
+          ],
+          runBuf.io,
+        );
+        expect(runCode).toBe(0);
+        expect(runBuf.getStdout()).toContain('Launched run');
+        const runs = srv.db.listRuns({ limit: 10 });
+        expect(runs.some((r) => r.prompt === 'Run via API')).toBe(true);
+      } finally {
+        await srv.stop();
+      }
     });
   });
 });

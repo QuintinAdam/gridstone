@@ -135,5 +135,72 @@ describe('CheckpointManager', () => {
         allowedWorktreeParent: allowedParent,
       }),
     ).rejects.toThrow(/escapes allowed parent/);
+
+    await expect(
+      manager.createCheckpoint({ runId: 'bad.lock', worktreePath: repo }),
+    ).rejects.toThrow(/Invalid runId/);
+
+    // Dangling symlink at fork target path should be rejected via lstatSync.
+    const danglingPath = path.join(allowedParent, 'dangling-wt');
+    fs.symlinkSync(path.join(outsideDir, 'does-not-exist'), danglingPath);
+    await expect(
+      manager.forkFromCheckpoint({
+        runId: 'safe-run',
+        checkpointId: 'cp1',
+        repoRoot: repo,
+        targetWorktreePath: danglingPath,
+        allowedWorktreeParent: allowedParent,
+      }),
+    ).rejects.toThrow(/already exists/);
+  });
+
+  it('creates checkpoint without local git identity and rewinds cleanly without polluting index or leaving post-checkpoint untracked files', async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'gridstone-cp-noid-'));
+    cleanupDirs.push(repo);
+    git(repo, ['init', '-b', 'main']);
+    fs.writeFileSync(path.join(repo, 'base.txt'), 'base\n', 'utf8');
+    git(repo, ['add', 'base.txt']);
+    spawnSync('git', ['commit', '-m', 'init'], {
+      cwd: repo,
+      shell: false,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Init',
+        GIT_AUTHOR_EMAIL: 'init@example.com',
+        GIT_COMMITTER_NAME: 'Init',
+        GIT_COMMITTER_EMAIL: 'init@example.com',
+      },
+    });
+    // Ensure git has no local user.name/user.email configured.
+    spawnSync('git', ['config', '--unset', 'user.name'], { cwd: repo, shell: false });
+    spawnSync('git', ['config', '--unset', 'user.email'], { cwd: repo, shell: false });
+
+    fs.writeFileSync(path.join(repo, 'base.txt'), 'staged\n', 'utf8');
+    git(repo, ['add', 'base.txt']);
+    fs.writeFileSync(path.join(repo, 'base.txt'), 'working\n', 'utf8');
+    const stagedBefore = git(repo, ['ls-files', '--stage']);
+
+    const manager = new CheckpointManager({ worktreePath: repo });
+    await manager.createCheckpoint({
+      runId: 'run-rewind',
+      checkpointId: 'cp-clean',
+      worktreePath: repo,
+    });
+
+    // Add an untracked file and modify base.txt after the checkpoint.
+    fs.writeFileSync(path.join(repo, 'base.txt'), 'post-cp\n', 'utf8');
+    fs.writeFileSync(path.join(repo, 'post-cp-untracked.txt'), 'stray\n', 'utf8');
+
+    await manager.rewindToCheckpoint({
+      runId: 'run-rewind',
+      checkpointId: 'cp-clean',
+      worktreePath: repo,
+    });
+
+    expect(fs.readFileSync(path.join(repo, 'base.txt'), 'utf8')).toBe('working\n');
+    expect(fs.existsSync(path.join(repo, 'post-cp-untracked.txt'))).toBe(false);
+    expect(git(repo, ['ls-files', '--stage'])).toBe(stagedBefore);
+    const safetyRefs = git(repo, ['for-each-ref', 'refs/gridstone/safety/run-rewind/']);
+    expect(safetyRefs).toContain('refs/gridstone/safety/run-rewind/pre-rewind-');
   });
 });

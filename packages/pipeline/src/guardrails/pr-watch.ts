@@ -41,6 +41,8 @@ export interface EtagPollResponse {
 
 export interface PrWatchPollOutcome {
   readonly notModified: boolean;
+  readonly error?: boolean;
+  readonly status?: number;
   readonly etag?: string;
   readonly nextDelayMs: number;
   readonly checks?: PrCheckSummary;
@@ -280,6 +282,20 @@ export class PrWatchTracker {
       this.pollAttempt += 1;
       return {
         notModified: true,
+        status: response.status,
+        etag: this.etags.get(endpointKey),
+        nextDelayMs,
+        needsAutoFix: false,
+      };
+    }
+
+    if (response.status === 403 || response.status === 429 || response.status >= 400) {
+      const nextDelayMs = getNextBackoffMs(this.pollAttempt);
+      this.pollAttempt += 1;
+      return {
+        notModified: false,
+        error: true,
+        status: response.status,
         etag: this.etags.get(endpointKey),
         nextDelayMs,
         needsAutoFix: false,
@@ -299,6 +315,7 @@ export class PrWatchTracker {
 
     return {
       notModified: false,
+      status: response.status,
       etag: response.etag ?? this.etags.get(endpointKey),
       nextDelayMs: delayMs,
       checks,

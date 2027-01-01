@@ -7,6 +7,7 @@ import {
   computeTrustHash,
   detectRepoStack,
   generateId,
+  redactSecrets,
   scanWorkspace,
 } from '@gridstone/core';
 import { getBooleanFlag, getStringFlag } from '../utils/args.js';
@@ -55,9 +56,13 @@ function cloneGitUrl(url: string, homeDir: string, explicitName?: string): strin
     shell: false,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 120_000,
   });
+  if (result.error) {
+    throw new Error(`git clone failed: ${redactSecrets(result.error.message)}`);
+  }
   if (result.status !== 0) {
-    const stderr = (result.stderr || '').trim();
+    const stderr = redactSecrets((result.stderr || '').trim());
     throw new Error(
       `git clone failed (exit ${result.status ?? 'unknown'}): ${stderr || 'unknown error'}`,
     );
@@ -111,7 +116,7 @@ function registerSingleRepo(
   let trustStatus = 'none (no .gridstone.json)';
 
   if (loadedLocal) {
-    const currentHash = computeTrustHash(loadedLocal.config);
+    const currentHash = computeTrustHash(loadedLocal.config, realPath);
     if (options.trust) {
       trustedLocalHash = currentHash;
       trustedAt = Date.now();
@@ -145,10 +150,7 @@ function registerSingleRepo(
     name: displayName,
     path: realPath,
     defaultBranch: stack.defaultBranch,
-    commands:
-      existingIdx >= 0 && reposConfig.repos[existingIdx]?.commands
-        ? reposConfig.repos[existingIdx]!.commands
-        : stack.proposedCommands,
+    commands: existing?.configOverride?.commands ?? stack.proposedCommands,
   };
   if (existingIdx >= 0) {
     reposConfig.repos[existingIdx] = nextEntry;

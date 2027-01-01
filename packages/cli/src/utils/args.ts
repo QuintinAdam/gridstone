@@ -16,10 +16,30 @@ const VALUE_FLAGS = new Set([
   'model',
   'theme',
   'handle',
-  'ironman',
   'home',
   'cwd',
 ]);
+
+const OPTIONAL_VALUE_FLAGS = new Set(['ironman']);
+const IRONMAN_VALUES = new Set(['standard', 'hardcore', 'none']);
+
+const BOOLEAN_FLAGS = new Set([
+  'help',
+  'version',
+  'tailscale',
+  'desktop',
+  'stealth',
+  'demo',
+  'open',
+  'scan',
+  'trust',
+  'json',
+  'redact',
+  'dry-run',
+  'ping',
+]);
+
+const KNOWN_FLAGS = new Set([...VALUE_FLAGS, ...OPTIONAL_VALUE_FLAGS, ...BOOLEAN_FLAGS]);
 
 const FLAG_ALIASES: Readonly<Record<string, string>> = {
   h: 'help',
@@ -35,7 +55,7 @@ const FLAG_ALIASES: Readonly<Record<string, string>> = {
 /**
  * Parses CLI argv into a command, positional arguments, and typed flags.
  * Supports `--flag`, `--flag value`, `--flag=value`, `--no-flag`, short aliases,
- * and `--` end-of-options separator.
+ * and `--` end-of-options separator. Rejects unknown flags and missing flag values.
  */
 export function parseArgs(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [];
@@ -61,21 +81,43 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
       if (eqIndex !== -1) {
         const key = body.slice(0, eqIndex);
         const val = body.slice(eqIndex + 1);
+        if (!KNOWN_FLAGS.has(key)) {
+          throw new Error(`Unknown flag "--${key}". Run "gridstone --help" for valid options.`);
+        }
         flags.set(key, val);
         continue;
       }
 
       if (body.startsWith('no-') && body.length > 3) {
         const key = body.slice(3);
+        if (!BOOLEAN_FLAGS.has(key)) {
+          throw new Error(`Unknown flag "--${body}". Run "gridstone --help" for valid options.`);
+        }
         flags.set(key, false);
         continue;
       }
 
-      const next = argv[i + 1];
-      if (VALUE_FLAGS.has(body) && next !== undefined && !next.startsWith('-')) {
+      if (!KNOWN_FLAGS.has(body)) {
+        throw new Error(`Unknown flag "--${body}". Run "gridstone --help" for valid options.`);
+      }
+
+      if (VALUE_FLAGS.has(body)) {
+        const next = argv[i + 1];
+        if (next === undefined) {
+          throw new Error(`Flag "--${body}" requires a value.`);
+        }
         flags.set(body, next);
         i += 1;
         continue;
+      }
+
+      if (OPTIONAL_VALUE_FLAGS.has(body)) {
+        const next = argv[i + 1];
+        if (next !== undefined && IRONMAN_VALUES.has(next)) {
+          flags.set(body, next);
+          i += 1;
+          continue;
+        }
       }
 
       flags.set(body, true);
@@ -85,9 +127,15 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     if (token.startsWith('-') && token.length > 1) {
       const short = token.slice(1);
       if (short.length === 1) {
-        const mapped = FLAG_ALIASES[short] ?? short;
-        const next = argv[i + 1];
-        if (VALUE_FLAGS.has(mapped) && next !== undefined && !next.startsWith('-')) {
+        const mapped = FLAG_ALIASES[short];
+        if (!mapped || !KNOWN_FLAGS.has(mapped)) {
+          throw new Error(`Unknown flag "-${short}". Run "gridstone --help" for valid options.`);
+        }
+        if (VALUE_FLAGS.has(mapped)) {
+          const next = argv[i + 1];
+          if (next === undefined) {
+            throw new Error(`Flag "-${short}" (--${mapped}) requires a value.`);
+          }
           flags.set(mapped, next);
           i += 1;
           continue;
@@ -98,7 +146,10 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
 
       // Combined boolean short flags like -hv
       for (const ch of short) {
-        const mapped = FLAG_ALIASES[ch] ?? ch;
+        const mapped = FLAG_ALIASES[ch];
+        if (!mapped || !BOOLEAN_FLAGS.has(mapped)) {
+          throw new Error(`Unknown flag "-${ch}". Run "gridstone --help" for valid options.`);
+        }
         flags.set(mapped, true);
       }
       continue;
