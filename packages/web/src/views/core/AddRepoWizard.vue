@@ -15,6 +15,7 @@ const scanParentDir = ref('');
 const cloneUrl = ref('');
 const cloneTargetDir = ref('');
 const candidates = ref<ScanCandidate[]>([]);
+const scannedOnce = ref(false);
 const addedRepo = ref<RepoWithTrust | null>(null);
 const approveTrust = ref(true);
 const busy = ref(false);
@@ -27,6 +28,7 @@ async function runScan(): Promise<void> {
   try {
     const res = await apiClient.scanRepos(scanParentDir.value.trim());
     candidates.value = res.candidates;
+    scannedOnce.value = true;
   } catch (err) {
     error.value = (err as Error).message;
   } finally {
@@ -188,6 +190,13 @@ async function finalizeSave(): Promise<void> {
               </button>
             </div>
           </div>
+          <div
+            v-else-if="scannedOnce && !busy"
+            class="rounded border border-dashed px-4 py-5 text-center text-[12px]"
+            style="border-color: var(--gs-border-default); color: var(--gs-text-muted);"
+          >
+            No git repositories found under that directory. Verify the path or switch to Local Folder.
+          </div>
         </template>
 
         <template v-else>
@@ -309,6 +318,21 @@ async function finalizeSave(): Promise<void> {
       </div>
     </div>
 
-    <p v-if="error" class="text-[12.5px]" style="color: var(--gs-danger);">{{ error }}</p>
+    <div
+      v-if="error"
+      role="alert"
+      class="flex items-center justify-between gap-2 rounded-[6px] border px-3 py-2 text-[12.5px]"
+      style="background: rgba(214, 90, 95, 0.12); border-color: var(--gs-danger); color: var(--gs-danger);"
+    >
+      <span>{{ error }}</span>
+      <button
+        type="button"
+        class="text-[11px] px-1.5 py-0.5 rounded cursor-pointer hover:opacity-80 shrink-0"
+        aria-label="Dismiss error"
+        @click="error = null"
+      >
+        ✕
+      </button>
+    </div>
   </div>
 </template>

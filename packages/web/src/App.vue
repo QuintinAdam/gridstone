@@ -752,6 +752,8 @@ const ironmanBadgeLabel = computed(() => {
                     : 'border-color: var(--gs-border-subtle); color: var(--gs-text-muted); background: transparent;'
               "
               :title="translateStealth('mode.ironman', effectiveStealth)"
+              :aria-label="translateStealth('mode.ironman', effectiveStealth)"
+              :aria-expanded="ironmanPopoverOpen"
               @click="ironmanPopoverOpen = !ironmanPopoverOpen"
             >
               <ModeBadgeIcon
@@ -780,6 +782,7 @@ const ironmanBadgeLabel = computed(() => {
             class="h-7 px-2 rounded border text-[11px] font-medium cursor-pointer hover:opacity-90"
             style="border-color: var(--gs-border-subtle); color: var(--gs-text-secondary);"
             title="Pair Mobile Device"
+            aria-label="Pair mobile device"
             @click="openPairingModal"
           >
             Pair QR
@@ -881,6 +884,7 @@ const ironmanBadgeLabel = computed(() => {
               border-color: var(--gs-border-subtle);
               color: var(--gs-text-muted);
             "
+            aria-label="Open command palette"
             @click="paletteOpen = true"
           >
             <span class="hidden lg:inline">Search…</span>
@@ -902,14 +906,23 @@ const ironmanBadgeLabel = computed(() => {
           <!-- Loading / error banner -->
           <div
             v-if="store.errorMessage"
-            class="mx-6 mt-4 rounded-md border px-3 py-2 text-[12px]"
+            role="alert"
+            class="mx-6 mt-4 rounded-md border px-3 py-2 text-[12px] flex items-center justify-between gap-2"
             style="
               background-color: rgba(214, 90, 95, 0.12);
               border-color: var(--gs-danger);
               color: var(--gs-danger);
             "
           >
-            {{ store.errorMessage }}
+            <span>{{ store.errorMessage }}</span>
+            <button
+              type="button"
+              class="text-[11px] px-1.5 py-0.5 rounded cursor-pointer hover:opacity-80 shrink-0"
+              aria-label="Dismiss error"
+              @click="store.errorMessage = null"
+            >
+              ✕
+            </button>
           </div>
 
           <!-- Core Routes -->
@@ -919,6 +932,7 @@ const ironmanBadgeLabel = computed(() => {
             :label-fn="labelFn"
             @open-run="openRun"
             @open-add-repo="navigateToSection('add-repo')"
+            @open-runtimes="navigateToSection('runtimes')"
           />
 
           <div v-else-if="activeSection === 'inbox'" class="p-6 max-w-4xl mx-auto space-y-4">

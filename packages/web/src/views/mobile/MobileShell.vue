@@ -144,6 +144,8 @@ const navTabs = computed<{ id: MobileTab; label: string; badge?: number }[]>(() 
         <span class="text-sm font-semibold tracking-tight truncate">Gridstone</span>
         <span
           class="w-2 h-2 rounded-full shrink-0"
+          role="status"
+          :aria-label="props.connected ? 'Connected' : 'Reconnecting'"
           :style="{ backgroundColor: props.connected ? 'var(--gs-success)' : 'var(--gs-danger)' }"
           :title="props.connected ? 'Connected' : 'Reconnecting'"
         />

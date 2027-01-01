@@ -244,6 +244,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeyDown));
             ref="inputRef"
             v-model="query"
             type="text"
+            aria-label="Search commands"
             placeholder="Search repos, runs, gates, runtimes, presets, actions…"
             class="w-full bg-transparent text-[13.5px] outline-none"
             style="color: var(--gs-text-primary);"

@@ -100,6 +100,7 @@ function statusColor(status: string): string {
     <div class="px-2.5 pt-2.5 pb-1.5">
       <button
         type="button"
+        aria-label="Open command palette"
         class="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-[12px] border cursor-pointer transition-colors"
         style="background: var(--gs-bg-canvas); border-color: var(--gs-border-subtle); color: var(--gs-text-muted);"
         @click="emit('openPalette')"
@@ -148,6 +149,7 @@ function statusColor(status: string): string {
           </span>
           <button
             type="button"
+            aria-label="Add repository"
             class="text-[11px] font-medium cursor-pointer hover:underline"
             style="color: var(--gs-accent-primary);"
             @click="emit('navigate', 'add-repo')"
@@ -251,6 +253,8 @@ function statusColor(status: string): string {
       <span>{{ tr('mode.stealth.label', store.stealthMode ? 'Neutral View' : 'Standard View') }}</span>
       <button
         type="button"
+        :aria-pressed="store.stealthMode"
+        aria-label="Toggle stealth mode"
         class="px-2 py-0.5 rounded border cursor-pointer"
         style="border-color: var(--gs-border-default); color: var(--gs-text-secondary);"
         @click="store.toggleStealthMode()"

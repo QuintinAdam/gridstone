@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import { useVirtualizer } from '@tanstack/vue-virtual';
-import { createHighlighterCore } from 'shiki/core';
+import { type HighlighterCore, createHighlighterCore } from 'shiki/core';
 import { createJavaScriptRegexEngine } from 'shiki/engine/javascript';
 import { computed, onMounted, ref, watch } from 'vue';
+
+interface DiffToken {
+  content: string;
+  color?: string;
+}
 
 interface DiffLine {
   index: number;
   raw: string;
   kind: 'add' | 'del' | 'hunk' | 'meta' | 'ctx';
-  html?: string;
 }
 
 const props = withDefaults(
@@ -22,7 +26,7 @@ const props = withDefaults(
 );
 
 const scrollEl = ref<HTMLElement | null>(null);
-const highlightedLines = ref<Map<number, string>>(new Map());
+const highlightedLines = ref<Map<number, DiffToken[]>>(new Map());
 const useHighlight = ref(true);
 
 const parsedLines = computed<DiffLine[]>(() => {
@@ -62,11 +66,7 @@ const virtualizerOptions = computed(() => ({
 
 const virtualizer = useVirtualizer(virtualizerOptions);
 
-let highlighterPromise: Promise<{ codeToTokens: (code: string, opts: { lang: string; theme: string }) => { tokens: Array<Array<{ content: string; color?: string }>> } }> | null = null;
-
-function escapeHtml(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
+let highlighterPromise: Promise<HighlighterCore> | null = null;
 
 async function highlightDiff(): Promise<void> {
   if (!props.diff || parsedLines.value.length > 5000 || !useHighlight.value) {
@@ -79,7 +79,7 @@ async function highlightDiff(): Promise<void> {
         themes: [import('shiki/themes/vitesse-dark.mjs')],
         langs: [import('shiki/langs/diff.mjs')],
         engine: createJavaScriptRegexEngine(),
-      }) as any;
+      });
     }
     const highlighter = await highlighterPromise;
     if (!highlighter) return;
@@ -87,17 +87,13 @@ async function highlightDiff(): Promise<void> {
       lang: 'diff',
       theme: 'vitesse-dark',
     });
-    const map = new Map<number, string>();
+    const map = new Map<number, DiffToken[]>();
     for (let i = 0; i < tokens.length; i++) {
       const row = tokens[i];
       if (!row) continue;
       map.set(
         i,
-        row
-          .map((t) =>
-            t.color ? `<span style="color:${t.color}">${escapeHtml(t.content)}</span>` : escapeHtml(t.content),
-          )
-          .join(''),
+        row.map((t) => ({ content: t.content, color: t.color })),
       );
     }
     highlightedLines.value = map;
@@ -145,6 +141,8 @@ function rowColor(kind: DiffLine['kind']): string {
         type="button"
         class="text-[11px] px-2 py-0.5 rounded border cursor-pointer"
         style="border-color: var(--gs-border-default); color: var(--gs-text-secondary);"
+        :aria-pressed="useHighlight"
+        aria-label="Toggle diff syntax highlighting"
         @click="useHighlight = !useHighlight; highlightDiff()"
       >
         {{ useHighlight ? 'Syntax: ON' : 'Plain' }}
@@ -178,10 +176,13 @@ function rowColor(kind: DiffLine['kind']): string {
           <span class="w-10 text-right shrink-0 select-none text-[10.5px] tabular-nums" style="color: var(--gs-text-muted);">
             {{ vRow.index + 1 }}
           </span>
-          <span
-            v-if="useHighlight && highlightedLines.has(vRow.index)"
-            v-html="highlightedLines.get(vRow.index)"
-          />
+          <span v-if="useHighlight && highlightedLines.has(vRow.index)">
+            <span
+              v-for="(token, tIdx) in highlightedLines.get(vRow.index)"
+              :key="tIdx"
+              :style="token.color ? { color: token.color } : undefined"
+            >{{ token.content }}</span>
+          </span>
           <span v-else>{{ parsedLines[vRow.index]!.raw }}</span>
         </div>
       </div>

@@ -1,10 +1,20 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useGridstoneStore } from '../../stores/gridstone';
 
 const store = useGridstoneStore();
+const loadError = ref<string | null>(null);
 
-onMounted(() => void store.refreshCosts());
+async function refresh(): Promise<void> {
+  loadError.value = null;
+  try {
+    await store.refreshCosts();
+  } catch (err) {
+    loadError.value = (err as Error).message;
+  }
+}
+
+onMounted(() => void refresh());
 
 const costs = computed(() => store.costs);
 const maxDaily = computed(() =>
@@ -33,9 +43,26 @@ const repoNameMap = computed(() => new Map(store.repos.map((r) => [r.id, r.name]
         type="button"
         class="px-3 py-1.5 rounded-[6px] border text-[12px] cursor-pointer"
         style="border-color: var(--gs-border-default); color: var(--gs-text-secondary);"
-        @click="store.refreshCosts()"
+        @click="refresh"
       >
         Refresh
+      </button>
+    </div>
+
+    <div
+      v-if="loadError"
+      role="alert"
+      class="flex items-center justify-between gap-2 rounded-[6px] border px-3 py-2 text-[12px]"
+      style="background: rgba(214, 90, 95, 0.12); border-color: var(--gs-danger); color: var(--gs-danger);"
+    >
+      <span>Failed to load cost summary: {{ loadError }}</span>
+      <button
+        type="button"
+        class="text-[11px] px-1.5 py-0.5 rounded cursor-pointer hover:opacity-80 shrink-0"
+        aria-label="Dismiss error"
+        @click="loadError = null"
+      >
+        ✕
       </button>
     </div>
 
@@ -117,6 +144,13 @@ const repoNameMap = computed(() => new Map(store.repos.map((r) => [r.id, r.name]
     <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
       <div class="rounded-[8px] border p-4 space-y-2" style="background: var(--gs-bg-surface); border-color: var(--gs-border-subtle);">
         <h3 class="text-[11.5px] uppercase tracking-wider font-semibold" style="color: var(--gs-text-muted);">By Repo</h3>
+        <div
+          v-if="!costs || Object.keys(costs.byRepo).length === 0"
+          class="text-[12px] py-2"
+          style="color: var(--gs-text-muted);"
+        >
+          No repository spend yet.
+        </div>
         <div v-for="(bucket, key) in costs?.byRepo" :key="key" class="flex justify-between text-[12px]">
           <span class="truncate" style="color: var(--gs-text-secondary);">{{ repoNameMap.get(String(key)) ?? key }}</span>
           <span class="font-mono tabular-nums" style="color: var(--gs-text-primary);">${{ bucket.costUsd.toFixed(4) }}</span>
@@ -124,6 +158,13 @@ const repoNameMap = computed(() => new Map(store.repos.map((r) => [r.id, r.name]
       </div>
       <div class="rounded-[8px] border p-4 space-y-2" style="background: var(--gs-bg-surface); border-color: var(--gs-border-subtle);">
         <h3 class="text-[11.5px] uppercase tracking-wider font-semibold" style="color: var(--gs-text-muted);">By Runtime</h3>
+        <div
+          v-if="!costs || Object.keys(costs.byRuntime).length === 0"
+          class="text-[12px] py-2"
+          style="color: var(--gs-text-muted);"
+        >
+          No runtime spend yet.
+        </div>
         <div v-for="(bucket, key) in costs?.byRuntime" :key="key" class="flex justify-between text-[12px]">
           <span class="font-mono" style="color: var(--gs-text-secondary);">{{ key }}</span>
           <span class="font-mono tabular-nums" style="color: var(--gs-text-primary);">${{ bucket.costUsd.toFixed(4) }}</span>
@@ -131,6 +172,13 @@ const repoNameMap = computed(() => new Map(store.repos.map((r) => [r.id, r.name]
       </div>
       <div class="rounded-[8px] border p-4 space-y-2" style="background: var(--gs-bg-surface); border-color: var(--gs-border-subtle);">
         <h3 class="text-[11.5px] uppercase tracking-wider font-semibold" style="color: var(--gs-text-muted);">By Model</h3>
+        <div
+          v-if="!costs || Object.keys(costs.byModel).length === 0"
+          class="text-[12px] py-2"
+          style="color: var(--gs-text-muted);"
+        >
+          No model spend yet.
+        </div>
         <div v-for="(bucket, key) in costs?.byModel" :key="key" class="flex justify-between text-[12px] gap-2">
           <span class="font-mono truncate" style="color: var(--gs-text-secondary);">{{ key }}</span>
           <span class="font-mono tabular-nums shrink-0" style="color: var(--gs-text-primary);">${{ bucket.costUsd.toFixed(4) }}</span>

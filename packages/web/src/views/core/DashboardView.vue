@@ -2,6 +2,7 @@
 import type { IronmanMode, RuntimeId } from '@gridstone/core';
 import { computed, ref, watch } from 'vue';
 import PermissionInbox from '../../components/core/PermissionInbox.vue';
+import CoachingPill from '../../components/hud/CoachingPill.vue';
 import { STEALTH_DICTIONARY, type StealthKey, t } from '../../i18n/stealth';
 import { useGridstoneStore } from '../../stores/gridstone';
 
@@ -26,6 +27,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   openRun: [runId: string];
   openAddRepo: [];
+  openRuntimes: [];
 }>();
 
 const store = useGridstoneStore();
@@ -144,6 +146,60 @@ function toggleIronman(): void {
       </button>
     </div>
 
+    <!-- First-Run Welcome Card -->
+    <section
+      v-if="store.repos.length === 0"
+      class="rounded-[10px] border p-6 space-y-5"
+      style="background: var(--gs-bg-surface); border-color: var(--gs-border-default);"
+      aria-label="Getting started with Gridstone"
+    >
+      <div class="space-y-1.5 max-w-2xl">
+        <h2
+          class="text-[18px] font-semibold tracking-tight"
+          style="color: var(--gs-text-primary); font-family: var(--gs-font-display);"
+        >
+          Welcome to Gridstone
+        </h2>
+        <p class="text-[13px] leading-relaxed" style="color: var(--gs-text-secondary);">
+          Register your first repository to launch isolated, verified engineering runs across local and cloud runtimes.
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2.5">
+        <button
+          type="button"
+          class="px-4 py-2 rounded-[6px] text-[12.5px] font-semibold cursor-pointer"
+          style="background: var(--gs-accent-primary); color: #0D0F12;"
+          @click="emit('openAddRepo')"
+        >
+          + Add Your First Repo
+        </button>
+        <button
+          type="button"
+          class="px-4 py-2 rounded-[6px] border text-[12.5px] font-medium cursor-pointer"
+          style="border-color: var(--gs-border-default); color: var(--gs-text-primary); background: var(--gs-bg-elevated);"
+          @click="emit('openRuntimes')"
+        >
+          Open Runtimes Hub
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+        <CoachingPill
+          :tip="t('coach.worktree-isolated.pill', store.stealthMode)"
+          :why="t('coach.worktree-isolated.why', store.stealthMode)"
+          tone="gold"
+          :dismissible="false"
+        />
+        <CoachingPill
+          :tip="store.stealthMode ? 'Local models keep code private and cut review cost.' : 'Local models keep code on loopback and cut cost.'"
+          :why="t('coach.model-tier-routing.why', store.stealthMode)"
+          tone="info"
+          :dismissible="false"
+        />
+      </div>
+    </section>
+
     <!-- Quick Launch Bar -->
     <section
       class="rounded-[8px] border p-4 space-y-3"
@@ -152,6 +208,7 @@ function toggleIronman(): void {
       <div class="grid grid-cols-2 md:grid-cols-5 gap-2">
         <select
           v-model="launchRepoId"
+          aria-label="Repository"
           class="rounded border px-2.5 py-1.5 text-[12px] outline-none"
           style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
         >
@@ -161,6 +218,7 @@ function toggleIronman(): void {
 
         <select
           v-model="launchBankPresetId"
+          :aria-label="store.stealthMode ? 'Saved profile' : 'Bank preset'"
           class="rounded border px-2.5 py-1.5 text-[12px] outline-none"
           style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
         >
@@ -170,6 +228,7 @@ function toggleIronman(): void {
 
         <select
           v-model="launchPresetId"
+          aria-label="Pipeline preset"
           class="rounded border px-2.5 py-1.5 text-[12px] outline-none"
           style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
         >
@@ -180,6 +239,7 @@ function toggleIronman(): void {
 
         <select
           v-model="launchRuntime"
+          aria-label="Runtime"
           class="rounded border px-2.5 py-1.5 text-[12px] outline-none font-mono"
           style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
         >
@@ -191,6 +251,7 @@ function toggleIronman(): void {
         <input
           v-model="launchModel"
           type="text"
+          aria-label="Model override"
           placeholder="Model (default)"
           class="rounded border px-2.5 py-1.5 text-[12px] font-mono outline-none"
           style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
@@ -201,6 +262,7 @@ function toggleIronman(): void {
         <input
           v-model="launchPrompt"
           type="text"
+          aria-label="Task prompt"
           placeholder="Describe the engineering task, issue, or investigation…"
           class="flex-1 rounded border px-3 py-2 text-[13px] outline-none"
           style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
@@ -210,6 +272,7 @@ function toggleIronman(): void {
         <button
           type="button"
           class="px-2.5 py-2 rounded-[6px] border text-[11.5px] font-medium cursor-pointer whitespace-nowrap"
+          :aria-pressed="launchIronman !== 'none'"
           :style="
             launchIronman !== 'none'
               ? 'background: var(--gs-accent-tint); border-color: var(--gs-accent-primary); color: var(--gs-accent-primary);'
@@ -217,7 +280,7 @@ function toggleIronman(): void {
           "
           @click="toggleIronman"
         >
-          {{ store.stealthMode ? 'Local-Only' : 'Ironman' }}: {{ launchIronman !== 'none' ? 'ON' : 'OFF' }}
+          {{ t('mode.ironman.short', store.stealthMode) }}: {{ launchIronman !== 'none' ? 'ON' : 'OFF' }}
         </button>
 
         <button
@@ -231,9 +294,22 @@ function toggleIronman(): void {
         </button>
       </div>
 
-      <p v-if="launchError" class="text-[12px]" style="color: var(--gs-danger);">
-        {{ launchError }}
-      </p>
+      <div
+        v-if="launchError"
+        role="alert"
+        class="flex items-center justify-between gap-2 rounded border px-3 py-2 text-[12px]"
+        style="background: rgba(214, 90, 95, 0.12); border-color: var(--gs-danger); color: var(--gs-danger);"
+      >
+        <span>{{ launchError }}</span>
+        <button
+          type="button"
+          class="text-[11px] px-1.5 py-0.5 rounded cursor-pointer hover:opacity-80 shrink-0"
+          aria-label="Dismiss launch error"
+          @click="launchError = null"
+        >
+          ✕
+        </button>
+      </div>
     </section>
 
     <!-- Pending Approvals Strip -->

@@ -107,12 +107,14 @@ function formatTime(ts: number): string {
       <input
         v-model="search"
         type="text"
+        aria-label="Filter logs"
         placeholder="Filter logs…"
         class="flex-1 bg-transparent text-[12px] px-2 py-1 rounded border outline-none"
         style="border-color: var(--gs-border-default); color: var(--gs-text-primary);"
       />
       <select
         v-model="levelFilter"
+        aria-label="Filter log level"
         class="text-[12px] px-2 py-1 rounded border outline-none"
         style="background: var(--gs-bg-elevated); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
       >

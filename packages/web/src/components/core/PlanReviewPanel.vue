@@ -6,10 +6,12 @@ const props = withDefaults(
     markdown: string | null;
     waitingApproval?: boolean;
     busy?: boolean;
+    stealth?: boolean;
   }>(),
   {
     waitingApproval: false,
     busy: false,
+    stealth: false,
   },
 );
 
@@ -103,7 +105,8 @@ const lines = computed<PlanLine[]>(() => {
       <textarea
         v-model="note"
         rows="2"
-        placeholder="Optional note or requested changes…"
+        aria-label="Plan review note"
+        :placeholder="props.stealth ? 'Optional note or revision feedback…' : 'Optional note or requested changes…'"
         class="w-full rounded border px-2.5 py-1.5 text-[12.5px] outline-none resize-none"
         style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
       />
@@ -115,7 +118,7 @@ const lines = computed<PlanLine[]>(() => {
           style="border-color: var(--gs-danger); color: var(--gs-danger);"
           @click="emit('requestChanges', note)"
         >
-          Request Changes
+          {{ props.stealth ? 'Revise Plan' : 'Request Changes' }}
         </button>
         <button
           type="button"

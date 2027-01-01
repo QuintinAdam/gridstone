@@ -74,8 +74,13 @@ async function savePreset(): Promise<void> {
 }
 
 async function deletePreset(id: string): Promise<void> {
-  await apiClient.deleteBankPreset(id);
-  await store.refreshPresets();
+  error.value = null;
+  try {
+    await apiClient.deleteBankPreset(id);
+    await store.refreshPresets();
+  } catch (err) {
+    error.value = (err as Error).message;
+  }
 }
 
 async function launchFromPreset(bpId: string): Promise<void> {
@@ -86,12 +91,17 @@ async function launchFromPreset(bpId: string): Promise<void> {
     error.value = 'Register a repository first before launching a preset.';
     return;
   }
-  const run = await store.launchRun({
-    repoId,
-    bankPresetId: bp.id,
-    prompt: `Launch ${bp.name}`,
-  });
-  emit('launched', run.id);
+  error.value = null;
+  try {
+    const run = await store.launchRun({
+      repoId,
+      bankPresetId: bp.id,
+      prompt: `Launch ${bp.name}`,
+    });
+    emit('launched', run.id);
+  } catch (err) {
+    error.value = (err as Error).message;
+  }
 }
 </script>
 
@@ -129,6 +139,7 @@ async function launchFromPreset(bpId: string): Promise<void> {
         <input
           v-model="form.name"
           type="text"
+          aria-label="Preset name"
           placeholder="Preset name (e.g. Strict Local Bugfix)"
           class="rounded border px-3 py-2 text-[12.5px] outline-none"
           style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
@@ -136,12 +147,14 @@ async function launchFromPreset(bpId: string): Promise<void> {
         <input
           v-model="form.description"
           type="text"
+          aria-label="Preset description"
           placeholder="Short description"
           class="rounded border px-3 py-2 text-[12.5px] outline-none"
           style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
         />
         <select
           v-model="form.repoId"
+          aria-label="Target repository"
           class="rounded border px-3 py-2 text-[12.5px] outline-none"
           style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
         >
@@ -150,13 +163,17 @@ async function launchFromPreset(bpId: string): Promise<void> {
         </select>
         <select
           v-model="form.pipelinePresetId"
+          aria-label="Pipeline preset"
           class="rounded border px-3 py-2 text-[12.5px] outline-none"
           style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
         >
-          <option v-for="p in store.presets" :key="p.id" :value="p.id">{{ p.name }}</option>
+          <option v-for="p in store.presets" :key="p.id" :value="p.id">
+            {{ presetLabel(p.id, p.name, store.stealthMode) }}
+          </option>
         </select>
         <select
           v-model="form.runtime"
+          aria-label="Runtime"
           class="rounded border px-3 py-2 text-[12.5px] font-mono outline-none"
           style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
         >
@@ -165,12 +182,14 @@ async function launchFromPreset(bpId: string): Promise<void> {
         <input
           v-model="form.model"
           type="text"
+          aria-label="Model override"
           placeholder="Model (optional)"
           class="rounded border px-3 py-2 text-[12.5px] font-mono outline-none"
           style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
         />
         <select
           v-model="form.worktreeMode"
+          aria-label="Worktree mode"
           class="rounded border px-3 py-2 text-[12.5px] outline-none"
           style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
         >
@@ -180,6 +199,7 @@ async function launchFromPreset(bpId: string): Promise<void> {
         </select>
         <select
           v-model="form.ironmanMode"
+          :aria-label="store.stealthMode ? 'Local-only mode' : 'Ironman mode'"
           class="rounded border px-3 py-2 text-[12.5px] outline-none"
           style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
         >
@@ -224,9 +244,36 @@ async function launchFromPreset(bpId: string): Promise<void> {
       </div>
     </div>
 
-    <p v-if="error" class="text-[12.5px]" style="color: var(--gs-danger);">{{ error }}</p>
+    <div
+      v-if="error"
+      role="alert"
+      class="flex items-center justify-between gap-2 rounded-[6px] border px-3 py-2 text-[12.5px]"
+      style="background: rgba(214, 90, 95, 0.12); border-color: var(--gs-danger); color: var(--gs-danger);"
+    >
+      <span>{{ error }}</span>
+      <button
+        type="button"
+        class="text-[11px] px-1.5 py-0.5 rounded cursor-pointer hover:opacity-80 shrink-0"
+        aria-label="Dismiss error"
+        @click="error = null"
+      >
+        ✕
+      </button>
+    </div>
 
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+    <div
+      v-if="store.bankPresets.length === 0"
+      class="rounded-[8px] border border-dashed p-8 text-center text-[12.5px]"
+      style="border-color: var(--gs-border-default); color: var(--gs-text-muted);"
+    >
+      {{
+        store.stealthMode
+          ? 'No saved launch profiles yet. Click "+ New Preset" to create a reusable 1-click configuration.'
+          : 'No Bank Presets saved yet. Click "+ New Preset" to create a reusable 1-click loadout.'
+      }}
+    </div>
+
+    <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-4">
       <div
         v-for="bp in store.bankPresets"
         :key="bp.id"

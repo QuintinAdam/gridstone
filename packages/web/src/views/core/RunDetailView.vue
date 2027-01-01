@@ -7,7 +7,16 @@ import DiffViewer from '../../components/core/DiffViewer.vue';
 import PipelineStageTrack from '../../components/core/PipelineStageTrack.vue';
 import PlanReviewPanel from '../../components/core/PlanReviewPanel.vue';
 import VirtualLogStream from '../../components/core/VirtualLogStream.vue';
+import { STEALTH_DICTIONARY, type StealthKey, t } from '../../i18n/stealth';
 import { useGridstoneStore } from '../../stores/gridstone';
+
+function presetLabel(id: string, stealth: boolean): string {
+  const key = `preset.${id}`;
+  if (key in STEALTH_DICTIONARY) {
+    return t(key as StealthKey, stealth);
+  }
+  return id;
+}
 
 const props = defineProps<{
   runId: string;
@@ -25,6 +34,8 @@ const steerText = ref('');
 const diffText = ref('');
 const busyAction = ref(false);
 const actionNotice = ref<string | null>(null);
+const actionError = ref<string | null>(null);
+const loadingDiff = ref(false);
 
 const run = computed(() => store.runs.find((r) => r.id === props.runId) ?? null);
 const runPendingPerms = computed(() =>
@@ -40,12 +51,18 @@ const guardrailEvents = computed(() => {
 });
 
 async function loadRunData(): Promise<void> {
+  actionError.value = null;
+  actionNotice.value = null;
   await store.selectRun(props.runId);
+  loadingDiff.value = true;
   try {
     const diffRes = await apiClient.getRunDiff(props.runId);
     diffText.value = diffRes.diff;
-  } catch {
+  } catch (err) {
     diffText.value = '';
+    actionError.value = `Unable to load diff: ${(err as Error).message}`;
+  } finally {
+    loadingDiff.value = false;
   }
 }
 
@@ -55,6 +72,7 @@ watch(() => props.runId, () => void loadRunData());
 async function sendSteer(): Promise<void> {
   if (!steerText.value.trim()) return;
   busyAction.value = true;
+  actionError.value = null;
   try {
     const ok = await apiClient.steerRun(
       props.runId,
@@ -63,6 +81,8 @@ async function sendSteer(): Promise<void> {
     );
     actionNotice.value = ok ? 'Steering message delivered.' : 'Run does not have an active steerable stage.';
     steerText.value = '';
+  } catch (err) {
+    actionError.value = (err as Error).message;
   } finally {
     busyAction.value = false;
   }
@@ -70,9 +90,13 @@ async function sendSteer(): Promise<void> {
 
 async function handleCancel(): Promise<void> {
   busyAction.value = true;
+  actionError.value = null;
   try {
     await apiClient.cancelRun(props.runId, 'Cancelled from UI');
     await store.refreshRuns();
+    actionNotice.value = 'Run cancelled.';
+  } catch (err) {
+    actionError.value = (err as Error).message;
   } finally {
     busyAction.value = false;
   }
@@ -81,22 +105,35 @@ async function handleCancel(): Promise<void> {
 async function handleApprovePlan(note: string): Promise<void> {
   const perm = runPendingPerms.value.find((p) => p.category === 'plan_approval');
   if (!perm) return;
-  await store.decidePermission(perm.id, 'approve', note || undefined);
+  actionError.value = null;
+  try {
+    await store.decidePermission(perm.id, 'approve', note || undefined);
+    actionNotice.value = 'Plan approved.';
+  } catch (err) {
+    actionError.value = (err as Error).message;
+  }
 }
 
 async function handleRequestChanges(note: string): Promise<void> {
   const perm = runPendingPerms.value.find((p) => p.category === 'plan_approval');
   if (!perm) return;
-  await store.decidePermission(perm.id, 'deny', note || 'Changes requested');
+  actionError.value = null;
+  try {
+    await store.decidePermission(perm.id, 'deny', note || 'Revision feedback sent');
+    actionNotice.value = 'Revision feedback submitted.';
+  } catch (err) {
+    actionError.value = (err as Error).message;
+  }
 }
 
 async function handleRewind(checkpointId: string): Promise<void> {
   busyAction.value = true;
+  actionError.value = null;
   try {
     await apiClient.rewindRun(props.runId, checkpointId);
     actionNotice.value = `Rewound working tree to checkpoint ${checkpointId}.`;
   } catch (err) {
-    actionNotice.value = (err as Error).message;
+    actionError.value = (err as Error).message;
   } finally {
     busyAction.value = false;
   }
@@ -109,12 +146,13 @@ async function handleFork(payload: {
   title?: string;
 }): Promise<void> {
   busyAction.value = true;
+  actionError.value = null;
   try {
     const res = await apiClient.forkRun(props.runId, payload);
     store.runs.unshift(res.run);
     emit('openRun', res.run.id);
   } catch (err) {
-    actionNotice.value = (err as Error).message;
+    actionError.value = (err as Error).message;
   } finally {
     busyAction.value = false;
   }
@@ -145,11 +183,11 @@ const tabs = [
           </button>
           <span style="color: var(--gs-border-default);">/</span>
           <span class="text-[11.5px] font-mono" style="color: var(--gs-text-secondary);">
-            {{ run?.presetId ?? '' }}
+            {{ run ? (store.stealthMode ? presetLabel(run.presetId, true) : run.presetId) : '' }}
           </span>
         </div>
         <h1 class="text-[18px] font-semibold truncate" style="color: var(--gs-text-primary);">
-          {{ run?.title ?? 'Loading run…' }}
+          {{ run?.title ?? (store.loading ? 'Loading run…' : 'Run not found') }}
         </h1>
         <div v-if="run" class="flex items-center gap-3 text-[11.5px] font-mono tabular-nums" style="color: var(--gs-text-muted);">
           <span>status: {{ run.status }}</span>
@@ -172,6 +210,44 @@ const tabs = [
       </button>
     </div>
 
+    <!-- Error Recovery Banner -->
+    <div
+      v-if="actionError"
+      role="alert"
+      class="shrink-0 flex items-center justify-between gap-2 rounded-[6px] border px-3 py-2 text-[12px]"
+      style="background: rgba(214, 90, 95, 0.12); border-color: var(--gs-danger); color: var(--gs-danger);"
+    >
+      <span>{{ actionError }}</span>
+      <button
+        type="button"
+        class="text-[11px] px-1.5 py-0.5 rounded cursor-pointer hover:opacity-80 shrink-0"
+        aria-label="Dismiss error"
+        @click="actionError = null"
+      >
+        ✕
+      </button>
+    </div>
+
+    <!-- Empty state when run ID does not exist -->
+    <div
+      v-if="!run && !store.loading"
+      class="flex-1 flex flex-col items-center justify-center rounded-[8px] border p-8 text-center gap-3"
+      style="background: var(--gs-bg-surface); border-color: var(--gs-border-subtle);"
+    >
+      <p class="text-[13px]" style="color: var(--gs-text-secondary);">
+        This run could not be found or has been removed.
+      </p>
+      <button
+        type="button"
+        class="px-3.5 py-1.5 rounded-[6px] border text-[12px] font-medium cursor-pointer"
+        style="border-color: var(--gs-border-default); color: var(--gs-text-primary);"
+        @click="emit('back')"
+      >
+        ← Back to Runs
+      </button>
+    </div>
+
+    <template v-else>
     <!-- Stage Track -->
     <div
       class="rounded-[8px] border px-3 py-1.5 shrink-0"
@@ -216,6 +292,7 @@ const tabs = [
             :markdown="run?.planMarkdown ?? null"
             :waiting-approval="isWaitingPlan"
             :busy="busyAction"
+            :stealth="store.stealthMode"
             @approve="handleApprovePlan"
             @request-changes="handleRequestChanges"
           />
@@ -284,6 +361,7 @@ const tabs = [
         <input
           v-model="steerText"
           type="text"
+          aria-label="Mid-turn steering instruction"
           placeholder="Send mid-turn steering instruction to active agent…"
           class="flex-1 rounded-[6px] border px-3 py-2 text-[12.5px] outline-none"
           style="background: var(--gs-bg-surface); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
@@ -303,5 +381,6 @@ const tabs = [
         {{ actionNotice }}
       </p>
     </div>
+    </template>
   </div>
 </template>

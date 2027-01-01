@@ -103,9 +103,17 @@ async function savePreset(): Promise<void> {
 }
 
 async function removeCustomPreset(id: string): Promise<void> {
-  await apiClient.deletePreset(id);
-  await store.refreshPresets();
-  selectedId.value = store.presets[0]?.id ?? 'full-quest';
+  busy.value = true;
+  try {
+    await apiClient.deletePreset(id);
+    await store.refreshPresets();
+    selectedId.value = store.presets[0]?.id ?? 'full-quest';
+    validationStatus.value = { ok: true, message: `Deleted preset "${id}".` };
+  } catch (err) {
+    validationStatus.value = { ok: false, message: (err as Error).message };
+  } finally {
+    busy.value = false;
+  }
 }
 
 function appendStageSnippet(): void {
@@ -136,6 +144,13 @@ function appendStageSnippet(): void {
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
       <!-- Preset list -->
       <aside class="lg:col-span-3 space-y-1.5">
+        <div
+          v-if="store.presets.length === 0"
+          class="rounded-[8px] border border-dashed p-4 text-center text-[12px]"
+          style="border-color: var(--gs-border-default); color: var(--gs-text-muted);"
+        >
+          No pipeline presets available.
+        </div>
         <button
           v-for="preset in store.presets"
           :key="preset.id"
@@ -226,6 +241,7 @@ function appendStageSnippet(): void {
             v-model="editorYaml"
             rows="16"
             spellcheck="false"
+            aria-label="Pipeline YAML definition"
             class="w-full rounded border p-3 font-mono text-[12px] outline-none resize-y"
             style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
           />

@@ -6,14 +6,19 @@ import { useGridstoneStore } from '../../stores/gridstone';
 
 const store = useGridstoneStore();
 const scanning = ref(false);
+const doctorError = ref<string | null>(null);
 const pingResults = reactive<Record<string, HealthPingResult>>({});
+const pingErrors = reactive<Record<string, string>>({});
 const pingBusy = reactive<Record<string, boolean>>({});
 const copiedId = ref<string | null>(null);
 
 async function runDoctorScan(): Promise<void> {
   scanning.value = true;
+  doctorError.value = null;
   try {
     await store.refreshDoctor(false);
+  } catch (err) {
+    doctorError.value = (err as Error).message;
   } finally {
     scanning.value = false;
   }
@@ -25,8 +30,11 @@ onMounted(() => {
 
 async function ping(id: RuntimeId, mode: 'control_plane' | 'minimal_inference'): Promise<void> {
   pingBusy[`${id}:${mode}`] = true;
+  delete pingErrors[id];
   try {
     pingResults[`${id}:${mode}`] = await apiClient.pingRuntime(id, mode);
+  } catch (err) {
+    pingErrors[id] = (err as Error).message;
   } finally {
     pingBusy[`${id}:${mode}`] = false;
   }
@@ -78,7 +86,32 @@ function getDoctorEntry(id: RuntimeId) {
       </button>
     </div>
 
-    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+    <div
+      v-if="doctorError"
+      role="alert"
+      class="flex items-center justify-between gap-2 rounded-[6px] border px-3 py-2 text-[12px]"
+      style="background: rgba(214, 90, 95, 0.12); border-color: var(--gs-danger); color: var(--gs-danger);"
+    >
+      <span>Doctor probe failed: {{ doctorError }}</span>
+      <button
+        type="button"
+        class="text-[11px] px-1.5 py-0.5 rounded cursor-pointer hover:opacity-80 shrink-0"
+        aria-label="Dismiss doctor error"
+        @click="doctorError = null"
+      >
+        ✕
+      </button>
+    </div>
+
+    <div
+      v-if="store.runtimes.length === 0"
+      class="rounded-[8px] border border-dashed p-8 text-center text-[12.5px]"
+      style="border-color: var(--gs-border-default); color: var(--gs-text-muted);"
+    >
+      No runtimes registered yet. Run a Doctor Probe after starting the daemon.
+    </div>
+
+    <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
       <div
         v-for="rt in store.runtimes"
         :key="rt.id"
@@ -141,6 +174,7 @@ function getDoctorEntry(id: RuntimeId) {
               type="button"
               class="text-[10.5px] shrink-0 cursor-pointer"
               style="color: var(--gs-accent-primary);"
+              :aria-label="`Copy login command for ${rt.capabilities.displayName}`"
               @click="copyCmd(rt.id, getDoctorEntry(rt.id)?.auth.loginCommand ?? [])"
             >
               {{ copiedId === rt.id ? 'Copied' : 'Copy' }}
@@ -171,7 +205,14 @@ function getDoctorEntry(id: RuntimeId) {
         </div>
 
         <div
-          v-if="pingResults[`${rt.id}:control_plane`] || pingResults[`${rt.id}:minimal_inference`]"
+          v-if="pingErrors[rt.id]"
+          class="text-[11px] font-mono"
+          style="color: var(--gs-danger);"
+        >
+          {{ pingErrors[rt.id] }}
+        </div>
+        <div
+          v-else-if="pingResults[`${rt.id}:control_plane`] || pingResults[`${rt.id}:minimal_inference`]"
           class="text-[11px] font-mono"
           :style="{
             color: (pingResults[`${rt.id}:minimal_inference`] ?? pingResults[`${rt.id}:control_plane`])?.ok

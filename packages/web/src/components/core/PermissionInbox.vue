@@ -116,6 +116,7 @@ function formatDetailArgv(detail: Record<string, unknown>): string | null {
         <input
           v-model="notes[perm.id]"
           type="text"
+          aria-label="Optional decision note"
           placeholder="Optional decision note…"
           class="w-full rounded border px-2.5 py-1.5 text-[12px] outline-none"
           style="background: var(--gs-bg-canvas); border-color: var(--gs-border-subtle); color: var(--gs-text-primary);"
