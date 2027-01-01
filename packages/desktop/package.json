@@ -1,0 +1,30 @@
+{
+  "name": "@gridstone/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/main.mjs",
+  "description": "Gridstone — Local-first, gamified multi-repo AI agent command center",
+  "author": "Quintin Adam",
+  "license": "MIT",
+  "homepage": "https://quintinadam.github.io/gridstone/",
+  "scripts": {
+    "build:bundle": "node scripts/bundle-main.mjs",
+    "build": "pnpm build:bundle",
+    "test": "vitest run --root ../.. packages/desktop/test",
+    "dev": "pnpm build && electron .",
+    "dist:mac": "pnpm build && electron-builder --mac dmg zip",
+    "dist:win": "pnpm build && electron-builder --win nsis",
+    "dist:linux": "pnpm build && electron-builder --linux AppImage deb"
+  },
+  "dependencies": {
+    "@gridstone/core": "workspace:*",
+    "@gridstone/server": "workspace:*",
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.25.12"
+  }
+}

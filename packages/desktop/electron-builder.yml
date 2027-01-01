@@ -1,0 +1,54 @@
+appId: com.gridstone.desktop
+productName: Gridstone
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**/*
+  - package.json
+
+extraResources:
+  - from: ../web/dist
+    to: web-dist
+  - from: ../../assets/tray-iconTemplate.png
+    to: assets/tray-iconTemplate.png
+  - from: ../../assets/tray-iconTemplate@2x.png
+    to: assets/tray-iconTemplate@2x.png
+  - from: ../../assets/app-icon-1024.png
+    to: assets/app-icon-1024.png
+
+mac:
+  target:
+    - dmg
+    - zip
+  arch:
+    - arm64
+  icon: ../../assets/icon.icns
+  category: public.app-category.developer-tools
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+
+dmg:
+  title: Gridstone
+  backgroundColor: '#0D0F12'
+
+win:
+  target:
+    - nsis
+  icon: ../../assets/app-icon-1024.png
+
+linux:
+  target:
+    - AppImage
+    - deb
+  icon: ../../assets/app-icon-1024.png
+  category: Development
+
+publish:
+  provider: github
+  owner: QuintinAdam
+  repo: gridstone

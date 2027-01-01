@@ -10,10 +10,30 @@ permissions:
   contents: read
 
 jobs:
-  build-macos:
-    name: Build macOS app bundle (arm64/universal)
-    runs-on: macos-15
-    timeout-minutes: 20
+  build-desktop:
+    name: Build desktop (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS (.dmg, .zip)
+            os: macos-15
+            platform: mac
+            artifact: gridstone-desktop-macos
+            builder_args: --mac dmg zip
+          - label: Windows (.exe)
+            os: windows-latest
+            platform: win
+            artifact: gridstone-desktop-windows
+            builder_args: --win nsis
+          - label: Linux (.AppImage, .deb)
+            os: ubuntu-24.04
+            platform: linux
+            artifact: gridstone-desktop-linux
+            builder_args: --linux AppImage deb
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -31,48 +51,93 @@ jobs:
           node-version: "22"
           cache: "pnpm"
 
-      - name: Install dependencies & build
+      - name: Install dependencies
+        shell: bash
         run: |
           set -euo pipefail
           pnpm install --frozen-lockfile
-          pnpm build
 
-      - name: Bundle Gridstone.app
+      - name: Build workspace and web UI
+        shell: bash
         run: |
           set -euo pipefail
-          bash scripts/bundle-macos-app.sh
-          mkdir -p release-assets
-          ditto -c -k --sequesterRsrc --keepParent dist/Gridstone.app release-assets/Gridstone-macos.zip
-          shasum -a 256 release-assets/Gridstone-macos.zip > release-assets/SHA256SUMS.txt
+          pnpm build
 
-      - name: Upload macOS release archive
+      - name: Package Electron desktop installers
+        shell: bash
+        env:
+          # Optional signing/notarization secrets (unsigned build proceeds when unset)
+          CSC_LINK: ${{ matrix.platform == 'mac' && secrets.MAC_CSC_LINK || matrix.platform == 'win' && secrets.WIN_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ matrix.platform == 'mac' && secrets.MAC_CSC_KEY_PASSWORD || matrix.platform == 'win' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ (matrix.platform == 'mac' && secrets.MAC_CSC_LINK != '') || (matrix.platform == 'win' && secrets.WIN_CSC_LINK != '') }}
+        run: |
+          set -euo pipefail
+          if [ ! -f packages/desktop/package.json ]; then
+            echo "::error::packages/desktop/package.json not found"
+            exit 1
+          fi
+          pnpm --filter @gridstone/desktop build
+          pnpm --filter @gridstone/desktop exec electron-builder ${{ matrix.builder_args }} --publish never
+
+      - name: Collect release artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          shopt -s nullglob
+          for ext in dmg zip exe AppImage deb yml blockmap; do
+            for file in packages/desktop/release/*."$ext" packages/desktop/dist/*."$ext"; do
+              if [ -f "$file" ]; then
+                cp "$file" release-assets/
+              fi
+            done
+          done
+          ls -la release-assets
+          if [ -z "$(ls -A release-assets)" ]; then
+            echo "::error::No installer artifacts were produced for ${{ matrix.label }}"
+            exit 1
+          fi
+
+      - name: Upload platform artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: gridstone-macos
+          name: ${{ matrix.artifact }}
           path: release-assets/*
           retention-days: 14
 
   publish:
-    name: Create GitHub Release
+    name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    needs: build-macos
+    needs: build-desktop
     permissions:
       contents: write
     steps:
-      - name: Download release artifacts
+      - name: Download all platform artifacts
         uses: actions/download-artifact@v4
         with:
-          name: gridstone-macos
           path: release-assets
+          merge-multiple: true
 
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Generate SHA256SUMS.txt
+        shell: bash
         run: |
           set -euo pipefail
-          gh release create "${GITHUB_REF_NAME}" \
-            release-assets/* \
-            --generate-notes \
-            --title "Gridstone ${GITHUB_REF_NAME}"
+          cd release-assets
+          rm -f SHA256SUMS.txt
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release (idempotent)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Gridstone ${{ github.ref_name }}
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            release-assets/*

@@ -1,3 +1,5 @@
+// LEGACY / EXPERIMENTAL: Superseded by @gridstone/desktop (Electron).
+// Retained only as a historical native macOS shell prototype.
 import AppKit
 import Darwin
 import Foundation
@@ -519,14 +521,25 @@ final class GridstoneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     req.setValue(info.url.absoluteString, forHTTPHeaderField: "Origin")
     req.httpBody = try? JSONSerialization.data(withJSONObject: ["token": info.token])
 
-    urlSession.dataTask(with: req) { [weak self] _, response, _ in
+    urlSession.dataTask(with: req) { [weak self] _, response, error in
       guard let self = self else {
         return
       }
+      if let error = error {
+        DispatchQueue.main.async {
+          self.loadPlaceholderHtml(message: "Local authentication failed: \(error.localizedDescription)")
+        }
+        return
+      }
+      guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        DispatchQueue.main.async {
+          self.loadPlaceholderHtml(message: "Local authentication rejected (HTTP \(code)).")
+        }
+        return
+      }
       var cookies: [HTTPCookie] = []
-      if let http = response as? HTTPURLResponse,
-        let fields = http.allHeaderFields as? [String: String]
-      {
+      if let fields = http.allHeaderFields as? [String: String] {
         cookies = HTTPCookie.cookies(withResponseHeaderFields: fields, for: info.url)
       }
 
@@ -656,16 +669,21 @@ final class GridstoneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
   // MARK: - WKNavigationDelegate & WKUIDelegate
 
   private func isLoopbackHost(_ url: URL) -> Bool {
+    guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+      return false
+    }
     guard let host = url.host?.lowercased() else {
       return false
     }
-    if host == "127.0.0.1" || host == "localhost" || host == "::1" {
-      return true
+    let isLoopback = host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
+    guard isLoopback || (daemonInfo?.host.lowercased() == host) else {
+      return false
     }
-    if let daemonHost = daemonInfo?.host.lowercased(), host == daemonHost {
-      return true
+    if let expectedPort = daemonInfo?.port {
+      let effectivePort = url.port ?? (scheme == "https" ? 443 : 80)
+      return effectivePort == expectedPort
     }
-    return false
+    return true
   }
 
   func webView(

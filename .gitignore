@@ -31,3 +31,7 @@ test-results/
 # Parallel agent worktrees
 .worktrees/
 
+# Desktop installers / release artifacts
+packages/desktop/release/
+
+
