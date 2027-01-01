@@ -2,29 +2,29 @@
 
 :root,
 [data-theme="obsidian-stone"] {
-  --gs-bg-canvas: #0D0F12;
-  --gs-bg-surface: #14171C;
-  --gs-bg-elevated: #1B1F26;
-  --gs-bg-subtle: #242A33;
+  --gs-bg-canvas: #0d0f12;
+  --gs-bg-surface: #14171c;
+  --gs-bg-elevated: #1b1f26;
+  --gs-bg-subtle: #242a33;
   --gs-border-subtle: #232832;
   --gs-border-default: #313845;
   --gs-border-gold: rgba(200, 155, 60, 0.34);
-  --gs-text-primary: #EDE6D6;
-  --gs-text-secondary: #B5AC9B;
-  --gs-text-muted: #91897B;
-  --gs-text-faint: #7D7668;
-  --gs-accent-primary: #C89B3C;
-  --gs-accent-hover: #E0B85A;
+  --gs-text-primary: #ede6d6;
+  --gs-text-secondary: #b5ac9b;
+  --gs-text-muted: #91897b;
+  --gs-text-faint: #7d7668;
+  --gs-accent-primary: #c89b3c;
+  --gs-accent-hover: #e0b85a;
   --gs-accent-tint: rgba(200, 155, 60, 0.12);
-  --gs-success: #3E9B6E;
-  --gs-danger: #D65A5F;
-  --gs-danger-fill: #C74B50;
-  --gs-warning: #D4943A;
-  --gs-info: #6A96C4;
-  --gs-focus-ring: #C89B3C;
-  --gs-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --gs-font-mono: 'JetBrains Mono', 'SF Mono', 'Fira Code', ui-monospace, monospace;
-  --gs-font-display: 'Cinzel', 'Newsreader', 'Iowan Old Style', Georgia, serif;
+  --gs-success: #3e9b6e;
+  --gs-danger: #d65a5f;
+  --gs-danger-fill: #c74b50;
+  --gs-warning: #d4943a;
+  --gs-info: #6a96c4;
+  --gs-focus-ring: #c89b3c;
+  --gs-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --gs-font-mono: "JetBrains Mono", "SF Mono", "Fira Code", ui-monospace, monospace;
+  --gs-font-display: "Cinzel", "Newsreader", "Iowan Old Style", Georgia, serif;
 }
 
 [data-stealth="true"] {

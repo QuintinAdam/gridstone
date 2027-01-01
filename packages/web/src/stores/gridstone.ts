@@ -438,7 +438,11 @@ export const useGridstoneStore = defineStore('gridstone', () => {
     const next = !stealthMode.value;
     stealthMode.value = next;
     settings.value = { ...settings.value, stealthMode: next };
-    document.documentElement.dataset.stealth = String(next);
+    if (next) {
+      document.documentElement.setAttribute('data-stealth', 'true');
+    } else {
+      document.documentElement.removeAttribute('data-stealth');
+    }
     try {
       const res = await apiClient.updateSettings({ stealthMode: next });
       settings.value = res.settings;

@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { STEALTH_DICTIONARY, type StealthKey, t } from '../../i18n/stealth';
 import { useGridstoneStore } from '../../stores/gridstone';
 import type { NavSection } from './FleetSidebar.vue';
+
+function presetLabel(id: string, fallback: string, stealth: boolean): string {
+  const key = `preset.${id}`;
+  if (key in STEALTH_DICTIONARY) {
+    return t(key as StealthKey, stealth);
+  }
+  return fallback;
+}
 
 interface PaletteItem {
   id: string;
@@ -64,6 +73,41 @@ const allItems = computed<PaletteItem[]>(() => {
       hint: 'YAML/DAG',
       action: () => emit('navigate', 'pipelines'),
     },
+    {
+      id: 'act-slayer',
+      group: 'Actions',
+      label: t('workflow.slayer-queue', store.stealthMode),
+      hint: 'Issues',
+      action: () => emit('navigate', 'slayer'),
+    },
+    {
+      id: 'act-clue-trails',
+      group: 'Actions',
+      label: t('preset.clue-trail', store.stealthMode),
+      hint: 'Diagnostics',
+      action: () => emit('navigate', 'clue-trails'),
+    },
+    {
+      id: 'act-plugins',
+      group: 'Actions',
+      label: t('hud.plugins', store.stealthMode),
+      hint: 'Toggle',
+      action: () => emit('navigate', 'plugins'),
+    },
+    {
+      id: 'act-themes',
+      group: 'Actions',
+      label: 'Theme Customizer',
+      hint: 'Appearance',
+      action: () => emit('navigate', 'themes'),
+    },
+    {
+      id: 'act-skill-card',
+      group: 'Actions',
+      label: t('workflow.profile-card', store.stealthMode),
+      hint: 'SVG Export',
+      action: () => emit('navigate', 'skill-card'),
+    },
   ];
 
   for (const perm of store.pendingPermissions) {
@@ -100,7 +144,7 @@ const allItems = computed<PaletteItem[]>(() => {
     items.push({
       id: `preset-${preset.id}`,
       group: 'Presets',
-      label: preset.name,
+      label: presetLabel(preset.id, preset.name, store.stealthMode),
       hint: preset.source,
       action: () => emit('navigate', 'pipelines'),
     });

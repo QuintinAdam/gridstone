@@ -1,8 +1,18 @@
 <script setup lang="ts">
-import { type ApprovalMode, type IronmanMode, type RuntimeId, SKILL_IDS, type WorktreeMode } from '@gridstone/core';
+import type { ApprovalMode, IronmanMode, RuntimeId, WorktreeMode } from '@gridstone/core';
 import { reactive, ref } from 'vue';
 import { apiClient } from '../../api/client';
+import { STEALTH_DICTIONARY, type StealthKey, t } from '../../i18n/stealth';
+import { SKILL_IDS } from '../../plugins/catalog';
 import { useGridstoneStore } from '../../stores/gridstone';
+
+function presetLabel(id: string, fallback: string, stealth: boolean): string {
+  const key = `preset.${id}`;
+  if (key in STEALTH_DICTIONARY) {
+    return t(key as StealthKey, stealth);
+  }
+  return fallback;
+}
 
 const emit = defineEmits<{
   launched: [runId: string];
@@ -93,7 +103,11 @@ async function launchFromPreset(bpId: string): Promise<void> {
           {{ store.stealthMode ? 'Saved Launch Profiles' : 'Bank Presets' }}
         </h1>
         <p class="text-[12.5px]" style="color: var(--gs-text-muted);">
-          1-click reusable loadouts combining repository, runtime, pipeline, skills, worktree mode, and Local-Only guardrails.
+          {{
+            store.stealthMode
+              ? '1-click reusable loadouts combining repository, runtime, pipeline, focus areas, worktree mode, and local-only guardrails.'
+              : '1-click reusable loadouts combining repository, runtime, pipeline, skills, worktree mode, and Local-Only guardrails.'
+          }}
         </p>
       </div>
       <button
@@ -176,7 +190,9 @@ async function launchFromPreset(bpId: string): Promise<void> {
       </div>
 
       <div class="space-y-1.5">
-        <div class="text-[11px] uppercase tracking-wider" style="color: var(--gs-text-muted);">Skills</div>
+        <div class="text-[11px] uppercase tracking-wider" style="color: var(--gs-text-muted);">
+          {{ store.stealthMode ? 'Focus Areas' : 'Skills' }}
+        </div>
         <div class="flex flex-wrap gap-1.5">
           <button
             v-for="skill in SKILL_IDS"
@@ -190,7 +206,7 @@ async function launchFromPreset(bpId: string): Promise<void> {
             "
             @click="toggleSkill(skill)"
           >
-            {{ skill }}
+            {{ t(('skill.' + skill) as StealthKey, store.stealthMode) }}
           </button>
         </div>
       </div>
@@ -233,7 +249,9 @@ async function launchFromPreset(bpId: string): Promise<void> {
 
         <div class="flex flex-wrap gap-2 text-[11px] font-mono" style="color: var(--gs-text-secondary);">
           <span class="px-1.5 py-0.5 rounded" style="background: var(--gs-bg-elevated);">{{ bp.runtime }}</span>
-          <span class="px-1.5 py-0.5 rounded" style="background: var(--gs-bg-elevated);">{{ bp.pipelinePresetId }}</span>
+          <span class="px-1.5 py-0.5 rounded" style="background: var(--gs-bg-elevated);">
+            {{ store.stealthMode ? presetLabel(bp.pipelinePresetId, bp.pipelinePresetId, true) : bp.pipelinePresetId }}
+          </span>
           <span class="px-1.5 py-0.5 rounded" style="background: var(--gs-bg-elevated);">{{ bp.worktreeMode }}</span>
         </div>
 

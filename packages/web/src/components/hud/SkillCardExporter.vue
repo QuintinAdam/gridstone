@@ -85,7 +85,7 @@ watch(
 
 const currentSvg = computed(() => serverSvg.value ?? localSvg.value);
 
-// Safe <img> data URI preview avoids injecting raw SVG markup via v-html
+// Render via <img> data URI so raw SVG markup is never injected into the DOM directly
 const previewDataUrl = computed(
   () => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(currentSvg.value)}`,
 );

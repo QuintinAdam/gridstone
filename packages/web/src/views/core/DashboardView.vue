@@ -2,7 +2,16 @@
 import type { IronmanMode, RuntimeId } from '@gridstone/core';
 import { computed, ref, watch } from 'vue';
 import PermissionInbox from '../../components/core/PermissionInbox.vue';
+import { STEALTH_DICTIONARY, type StealthKey, t } from '../../i18n/stealth';
 import { useGridstoneStore } from '../../stores/gridstone';
+
+function presetLabel(id: string, fallback: string, stealth: boolean): string {
+  const key = `preset.${id}`;
+  if (key in STEALTH_DICTIONARY) {
+    return t(key as StealthKey, stealth);
+  }
+  return fallback;
+}
 
 const props = withDefaults(
   defineProps<{
@@ -164,7 +173,9 @@ function toggleIronman(): void {
           class="rounded border px-2.5 py-1.5 text-[12px] outline-none"
           style="background: var(--gs-bg-canvas); border-color: var(--gs-border-default); color: var(--gs-text-primary);"
         >
-          <option v-for="p in store.presets" :key="p.id" :value="p.id">{{ p.name }}</option>
+          <option v-for="p in store.presets" :key="p.id" :value="p.id">
+            {{ presetLabel(p.id, p.name, store.stealthMode) }}
+          </option>
         </select>
 
         <select
@@ -290,7 +301,7 @@ function toggleIronman(): void {
                 {{ repoNameMap.get(run.repoId) ?? run.repoId }}
               </td>
               <td class="py-2.5 px-3 font-mono text-[11.5px]" style="color: var(--gs-text-secondary);">
-                {{ run.presetId }}
+                {{ store.stealthMode ? presetLabel(run.presetId, run.presetId, true) : run.presetId }}
               </td>
               <td class="py-2.5 px-3 font-mono text-[11.5px]" style="color: var(--gs-text-secondary);">
                 {{ run.runtimeDefault }}

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { GridstoneMark } from '../../icons';
 import { useGridstoneStore } from '../../stores/gridstone';
 
 export type NavSection =
@@ -10,7 +11,12 @@ export type NavSection =
   | 'pipelines'
   | 'bank-presets'
   | 'costs'
-  | 'runtimes';
+  | 'runtimes'
+  | 'slayer'
+  | 'clue-trails'
+  | 'plugins'
+  | 'themes'
+  | 'skill-card';
 
 const props = withDefaults(
   defineProps<{
@@ -42,8 +48,18 @@ function tr(key: string, fallback: string): string {
 const navItems = computed(() => [
   { id: 'dashboard' as NavSection, label: tr('nav.dashboard', 'Command Center'), badge: 0 },
   { id: 'inbox' as NavSection, label: tr('nav.inbox', 'Needs You'), badge: store.pendingCount },
+  {
+    id: 'slayer' as NavSection,
+    label: tr('workflow.slayer-queue', store.stealthMode ? 'Issue Queue' : 'Slayer Queue'),
+    badge: store.slayerTasks.filter((t) => t.status === 'offered' || t.status === 'active').length,
+  },
+  {
+    id: 'clue-trails' as NavSection,
+    label: tr('preset.clue-trail', store.stealthMode ? 'Root-Cause Investigation' : 'Clue Trails'),
+    badge: 0,
+  },
   { id: 'pipelines' as NavSection, label: tr('nav.pipelines', 'Pipelines'), badge: 0 },
-  { id: 'bank-presets' as NavSection, label: tr('nav.bankPresets', store.stealthMode ? 'Saved Profiles' : 'Bank Presets'), badge: 0 },
+  { id: 'bank-presets' as NavSection, label: tr('workflow.bank-presets', store.stealthMode ? 'Run Presets' : 'Bank Presets'), badge: 0 },
   { id: 'costs' as NavSection, label: tr('nav.costs', 'Cost Ledger'), badge: 0 },
   { id: 'runtimes' as NavSection, label: tr('nav.runtimes', 'Runtimes'), badge: 0 },
 ]);
@@ -68,12 +84,7 @@ function statusColor(status: string): string {
       style="border-color: var(--gs-border-subtle);"
     >
       <div class="flex items-center gap-2">
-        <span
-          class="inline-flex items-center justify-center w-5 h-5 rounded text-[11px] font-bold"
-          style="background: var(--gs-accent-tint); color: var(--gs-accent-primary); border: 1px solid var(--gs-border-gold);"
-        >
-          G
-        </span>
+        <GridstoneMark :size="18" style="color: var(--gs-accent-primary);" />
         <span class="font-semibold tracking-wider text-[12px]" style="color: var(--gs-text-primary);">
           GRIDSTONE
         </span>
@@ -237,14 +248,14 @@ function statusColor(status: string): string {
       class="px-3 py-2 border-t flex items-center justify-between text-[11px]"
       style="border-color: var(--gs-border-subtle); color: var(--gs-text-muted);"
     >
-      <span>{{ store.stealthMode ? 'Stealth: ON' : 'Standard Mode' }}</span>
+      <span>{{ tr('mode.stealth.label', store.stealthMode ? 'Neutral View' : 'Standard View') }}</span>
       <button
         type="button"
         class="px-2 py-0.5 rounded border cursor-pointer"
         style="border-color: var(--gs-border-default); color: var(--gs-text-secondary);"
         @click="store.toggleStealthMode()"
       >
-        Toggle
+        {{ store.stealthMode ? 'Standard' : 'Stealth' }}
       </button>
     </div>
   </aside>

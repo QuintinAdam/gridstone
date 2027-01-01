@@ -2,7 +2,16 @@
 import type { PresetRecord } from '@gridstone/core';
 import { computed, ref, watch } from 'vue';
 import { apiClient } from '../../api/client';
+import { STEALTH_DICTIONARY, type StealthKey, t } from '../../i18n/stealth';
 import { useGridstoneStore } from '../../stores/gridstone';
+
+function presetLabel(id: string, fallback: string, stealth: boolean): string {
+  const key = `preset.${id}`;
+  if (key in STEALTH_DICTIONARY) {
+    return t(key as StealthKey, stealth);
+  }
+  return fallback;
+}
 
 const store = useGridstoneStore();
 const selectedId = ref<string>(store.presets[0]?.id ?? 'full-quest');
@@ -141,14 +150,14 @@ function appendStageSnippet(): void {
         >
           <div class="flex items-center justify-between gap-2">
             <span class="text-[13px] font-semibold truncate" style="color: var(--gs-text-primary);">
-              {{ preset.name }}
+              {{ presetLabel(preset.id, preset.name, store.stealthMode) }}
             </span>
             <span class="text-[10px] font-mono uppercase" style="color: var(--gs-text-muted);">
               {{ preset.source }}
             </span>
           </div>
           <p class="text-[11.5px] line-clamp-2 mt-0.5" style="color: var(--gs-text-muted);">
-            {{ preset.description }}
+            {{ store.stealthMode ? 'Multi-stage automated verification pipeline.' : preset.description }}
           </p>
         </button>
       </aside>
