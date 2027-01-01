@@ -13,6 +13,14 @@ Gridstone blends **carved obsidian stone**, **precision architectural drafting g
 - **Architectural, Never Cluttered:** Strict 4px spatial grid, `tabular-nums`, stepped surfaces over heavy shadows, restrained hierarchy.
 - **Tactile Craft, Zero Cringe:** Original geometric precision — no cartoon sprites, no meme copy, no confetti bursts.
 
+### Name Etymology — Why *Gridstone*?
+The name works as a quiet triple pun while still reading like a crisp, serious tool on a resume or GitHub profile:
+1. **Skill Grid** — nods to the classic OSRS skill grid, adapted into Gridstone's 8-skill engineering grid.
+2. **Grindstone** — showing up daily and sharpening real engineering craft.
+3. **Runestone / Lodestone** — instant fast-travel between repositories, branches, and isolated worktrees.
+
+*(Phase 4C's `README.md` features this in a dedicated "Why the Name Gridstone?" section.)*
+
 ---
 
 ## 2. Logo Mark & Optical Sizes
