@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "displayName": "Go Service",
+  "defaultPreset": "quick-strike",
+  "defaultBranch": "main",
+  "agentDocs": ["AGENTS.md", "CLAUDE.md"],
+  "skillDirs": [".agents/skills"],
+  "globs": {
+    "backend": ["cmd/**/*.go", "internal/**/*.go", "pkg/**/*.go"],
+    "docsOnly": ["docs/**/*.md", "*.md"]
+  },
+  "commands": {
+    "lint": ["golangci-lint", "run"],
+    "typecheck": ["go", "vet", "./..."],
+    "test": ["go", "test", "-race", "./..."],
+    "build": ["go", "build", "./..."]
+  },
+  "guardrails": {
+    "driftCheck": {
+      "enabled": true,
+      "ignoreGlobs": ["go.sum"]
+    },
+    "piiAudit": {
+      "enabled": true,
+      "extraPatterns": []
+    }
+  }
+}

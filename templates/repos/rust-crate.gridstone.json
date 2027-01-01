@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "displayName": "Rust Crate",
+  "defaultPreset": "full-quest",
+  "defaultBranch": "main",
+  "agentDocs": ["AGENTS.md", "CLAUDE.md"],
+  "skillDirs": [".agents/skills"],
+  "globs": {
+    "backend": ["src/**/*.rs", "crates/*/src/**/*.rs", "tests/**/*.rs"],
+    "docsOnly": ["docs/**/*.md", "*.md"]
+  },
+  "commands": {
+    "lint": ["cargo", "clippy", "--all-targets", "--all-features", "--", "-D", "warnings"],
+    "format": ["cargo", "fmt", "--all", "--", "--check"],
+    "typecheck": ["cargo", "check", "--all-targets"],
+    "test": ["cargo", "test", "--all-features"],
+    "build": ["cargo", "build", "--release"]
+  },
+  "guardrails": {
+    "driftCheck": {
+      "enabled": true,
+      "ignoreGlobs": ["Cargo.lock", "target/**"]
+    },
+    "piiAudit": {
+      "enabled": true,
+      "extraPatterns": []
+    }
+  }
+}

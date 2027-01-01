@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#C89B3C" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" role="img" aria-label="Architecture">
+  <!-- Architecture: Intersecting T-square and 45° set-square framing a 2x2 blueprint corner -->
+  <path d="M3 4H21V8H8V21H3V4Z" fill="#C89B3C" fill-opacity="0.14"/>
+  <polygon points="10.5,20 20,10.5 20,20" fill="#C89B3C" fill-opacity="0.14"/>
+  <path d="M14.5 20V16M16 14.5H20" stroke-width="1.15"/>
+</svg>

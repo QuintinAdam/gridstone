@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#C89B3C" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" role="img" aria-label="Warding">
+  <!-- Warding: Angular hexagonal stone shield with inner border and centered checkmark notch -->
+  <polygon points="12,2.5 20,6 20,13 12,21.5 4,13 4,6" fill="#C89B3C" fill-opacity="0.14"/>
+  <polygon points="12,5.5 17,7.8 17,12.2 12,18 7,12.2 7,7.8" stroke-width="1" opacity="0.65"/>
+  <path d="M9 11.8L11.2 14L15.2 9.5"/>
+</svg>

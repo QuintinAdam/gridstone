@@ -1,0 +1,35 @@
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "04:00"
+    open-pull-requests-limit: 8
+    groups:
+      dev-tooling:
+        patterns:
+          - "@biomejs/*"
+          - "@playwright/*"
+          - "@types/*"
+          - "typescript"
+          - "vitest"
+          - "tsx"
+      vue-vite:
+        patterns:
+          - "vue"
+          - "vue-*"
+          - "pinia"
+          - "vite"
+          - "@vitejs/*"
+          - "@tailwindcss/*"
+          - "tailwindcss"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "04:30"
+    open-pull-requests-limit: 5

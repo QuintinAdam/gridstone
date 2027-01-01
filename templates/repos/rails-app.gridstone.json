@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "displayName": "Rails Application",
+  "defaultPreset": "full-quest",
+  "defaultBranch": "main",
+  "agentDocs": ["AGENTS.md", "CLAUDE.md"],
+  "skillDirs": [".agents/skills"],
+  "globs": {
+    "frontend": ["app/views/**/*", "app/javascript/**/*", "app/assets/**/*"],
+    "backend": ["app/{models,controllers,jobs,services}/**/*.rb", "lib/**/*.rb"],
+    "docsOnly": ["docs/**/*.md", "*.md"],
+    "ui": [
+      "app/views/**/*.{erb,haml,slim}",
+      "app/javascript/**/*.{js,ts,tsx,jsx,vue}",
+      "app/assets/stylesheets/**/*.{css,scss}"
+    ]
+  },
+  "commands": {
+    "lint": ["bin/rubocop"],
+    "test": ["bin/rspec"],
+    "typecheck": ["bundle", "exec", "srb", "tc"],
+    "build": ["bin/rails", "assets:precompile"]
+  },
+  "guardrails": {
+    "driftCheck": {
+      "enabled": true,
+      "ignoreGlobs": ["Gemfile.lock", "db/schema.rb"]
+    },
+    "piiAudit": {
+      "enabled": true,
+      "extraPatterns": []
+    }
+  }
+}

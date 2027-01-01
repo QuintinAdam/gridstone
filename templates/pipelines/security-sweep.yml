@@ -1,0 +1,62 @@
+version: 1
+id: security-sweep
+name: Security Sweep
+description: Read-only parallel security audit covering injection, auth boundaries, secrets, and dependencies.
+defaults:
+  worktree: false
+  readOnly: true
+  budgetUsd: 2.5
+  circuitBreakers:
+    maxTurnsPerStage: 25
+    maxCostUsd: 2.5
+    maxWallClockMs: 1200000
+    identicalToolCallLimit: 3
+stages:
+  - id: inventory
+    label: Map Attack Surface
+    kind: agent
+    mode: read-only
+    promptTemplate: plan
+
+  - id: audit-injection
+    label: Subprocess & Injection Audit
+    kind: agent
+    lane: audit
+    mode: read-only
+    needs: [inventory]
+
+  - id: audit-auth
+    label: Auth & Network Boundary Audit
+    kind: agent
+    lane: audit
+    mode: read-only
+    needs: [inventory]
+
+  - id: audit-secrets
+    label: Secret & PII Exposure Scan
+    kind: agent
+    lane: audit
+    mode: read-only
+    needs: [inventory]
+
+  - id: audit-deps
+    label: Dependency & Config Trust Audit
+    kind: agent
+    lane: audit
+    mode: read-only
+    needs: [inventory]
+
+  - id: dedupe-findings
+    label: Deduplicate Findings
+    kind: guardrail
+    needs: [audit-injection, audit-auth, audit-secrets, audit-deps]
+    guardrail:
+      type: review_dedupe
+
+  - id: triage-gate
+    label: Security Findings Gate
+    kind: gate
+    needs: [dedupe-findings]
+    gate:
+      type: custom_gate
+      notify: true

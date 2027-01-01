@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+title: Gridstone
+message: "If you use or reference Gridstone in research, tooling evaluations, or technical documentation, please cite it using the metadata below."
+type: software
+authors:
+  - name: "Gridstone Contributors"
+repository-code: "https://github.com/gridstone-dev/gridstone"
+url: "https://gridstone-dev.github.io/gridstone/"
+license: MIT
+version: 0.1.0
+date-released: "2027-01-01"
+keywords:
+  - ai-agents
+  - multi-repo
+  - developer-tools
+  - local-first
+  - git-worktrees
+  - pipeline-dag
+  - sqlite
+  - open-source

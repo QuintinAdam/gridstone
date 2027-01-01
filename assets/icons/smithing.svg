@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#C89B3C" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" role="img" aria-label="Smithing">
+  <!-- Smithing: Flat-topped anvil with diagonal hammer head poised above strike face -->
+  <path d="M3 12H16L20 10V13L17 15V19H19.5V21H5.5V19H8V15L3 12Z" fill="#C89B3C" fill-opacity="0.14"/>
+  <path d="M13 5.5L17.5 3L19.5 6.5L15 9L13 5.5Z" fill="#C89B3C" fill-opacity="0.14"/>
+  <path d="M14 7.5L9.5 10"/>
+</svg>

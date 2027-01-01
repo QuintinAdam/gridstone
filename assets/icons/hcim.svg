@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#D65A5F" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" role="img" aria-label="Hardcore Ironman Mode">
+  <!-- HCIM: Crested visor with twin angled crest bars -->
+  <polygon points="12,4.5 18.5,8 18.5,14.5 15,19.5 12,21.5 9,19.5 5.5,14.5 5.5,8" fill="#D65A5F" fill-opacity="0.16"/>
+  <path d="M5.5 4L10 6.5M18.5 4L14 6.5" stroke-width="1.65"/>
+  <path d="M8.5 11.5H15.5M12 11.5V17.5"/>
+</svg>

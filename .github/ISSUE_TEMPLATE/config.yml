@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation & Wiki
+    url: https://github.com/gridstone-dev/gridstone/wiki
+    about: Guides for setup, pipelines, runtimes, Ironman local mode, and mobile pairing.
+  - name: Security Vulnerability (Private)
+    url: https://github.com/gridstone-dev/gridstone/security/advisories/new
+    about: Report security issues privately — never open a public issue.
+  - name: Discussions
+    url: https://github.com/gridstone-dev/gridstone/discussions
+    about: Ask questions, share Bank Presets, custom themes, and workflow ideas.

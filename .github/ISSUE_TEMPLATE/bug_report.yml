@@ -1,0 +1,68 @@
+name: Bug Report
+description: Report reproducible unexpected behavior in Gridstone CLI, server, web UI, desktop shell, or a runtime adapter.
+title: "[bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! **Never paste raw API keys, tokens, emails, or unredacted auth output.** Run `gridstone doctor --json --redact` before sharing diagnostics.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      options:
+        - CLI (`@gridstone/cli`)
+        - Core / SQLite / Config (`@gridstone/core`)
+        - Runtime Adapter (`@gridstone/runtimes`)
+        - Pipeline Engine & Guardrails (`@gridstone/pipeline`)
+        - Progression / Plugins / Themes (`@gridstone/progression`)
+        - Server / WebSocket / Pairing (`@gridstone/server`)
+        - Web UI / Mobile PWA (`@gridstone/web`)
+        - macOS Desktop Shell (`desktop/macos`)
+        - Documentation / Templates
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Gridstone Version & Node Version
+      placeholder: "e.g. gridstone 0.1.0, Node v22.15.0, macOS 15.2 / Ubuntu 24.04"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Run `gridstone ...`
+        2. Navigate to ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual Behavior
+      placeholder: What should have happened, and what happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Redacted Diagnostics (`gridstone doctor --json --redact`)
+      render: json
+      placeholder: Optional — paste only redacted output.
+
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety Confirmation
+      options:
+        - label: I confirmed no secrets, tokens, emails, or private repo paths are included.
+          required: true

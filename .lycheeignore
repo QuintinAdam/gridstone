@@ -1,0 +1,17 @@
+# Loopback and local documentation URLs
+^http://127\.0\.0\.1(:[0-9]+)?(/.*)?$
+^http://localhost(:[0-9]+)?(/.*)?$
+^http://\[::1\](:[0-9]+)?(/.*)?$
+^ws://127\.0\.0\.1(:[0-9]+)?(/.*)?$
+^ws://localhost(:[0-9]+)?(/.*)?$
+^http://100\.[0-9]+\.[0-9]+\.[0-9]+(:[0-9]+)?(/.*)?$
+
+# Placeholder repo/site links before public launch flip
+^https://github\.com/gridstone-dev/gridstone(/.*)?$
+^https://gridstone-dev\.github\.io/gridstone(/.*)?$
+^https://api\.securityscorecards\.dev/.*$
+^https://img\.shields\.io/.*$
+
+# Local media assets populated by Phase 4A/4B
+^docs/(promo|screenshots)/.*$
+^(\.\./)?(promo|screenshots)/.*$

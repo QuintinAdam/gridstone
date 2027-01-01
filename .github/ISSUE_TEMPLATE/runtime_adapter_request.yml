@@ -1,0 +1,53 @@
+name: Runtime Adapter Request
+description: Request support or protocol updates for an AI coding CLI or local inference runtime.
+title: "[runtime]: "
+labels: ["runtime", "enhancement"]
+body:
+  - type: input
+    id: runtime_name
+    attributes:
+      label: Runtime Name & Binary / Endpoint
+      placeholder: "e.g. Example CLI (`example-cli` or `http://127.0.0.1:8080`)"
+    validations:
+      required: true
+
+  - type: input
+    id: url
+    attributes:
+      label: Official Documentation / Repository URL
+      placeholder: "https://..."
+    validations:
+      required: true
+
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Streaming / Control Transport
+      options:
+        - stdio NDJSON / JSONL
+        - ACP JSON-RPC (`--stdio`)
+        - HTTP SSE / NDJSON (local loopback)
+        - PTY / CLI exit-code only
+        - Unknown
+    validations:
+      required: true
+
+  - type: dropdown
+    id: ironman
+    attributes:
+      label: Ironman (Local-Only) Capable?
+      options:
+        - Yes — strictly loopback / offline local inference
+        - Conditional — supports offline flag + local endpoint
+        - No — requires cloud inference
+        - Unknown
+    validations:
+      required: true
+
+  - type: textarea
+    id: auth_probe
+    attributes:
+      label: Safe Read-Only Auth & Version Probe
+      description: List strictly read-only commands (NEVER credential-printing commands) to verify installation and login state in <= 3 seconds.
+    validations:
+      required: true

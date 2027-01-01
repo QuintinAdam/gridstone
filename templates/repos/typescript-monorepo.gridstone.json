@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "displayName": "TypeScript Monorepo",
+  "defaultPreset": "full-quest",
+  "defaultBranch": "main",
+  "agentDocs": ["AGENTS.md", "CLAUDE.md"],
+  "skillDirs": [".agents/skills", ".claude/skills"],
+  "globs": {
+    "frontend": ["packages/web/**/*.{vue,tsx,jsx,css,html}", "apps/**/*.{vue,tsx,jsx,css,html}"],
+    "backend": ["packages/*/src/**/*.ts"],
+    "docsOnly": ["docs/**/*.md", "*.md"],
+    "ui": ["**/*.{vue,tsx,jsx,css,scss,html}"]
+  },
+  "commands": {
+    "install": ["pnpm", "install", "--frozen-lockfile"],
+    "lint": ["pnpm", "lint"],
+    "typecheck": ["pnpm", "typecheck"],
+    "test": ["pnpm", "test"],
+    "build": ["pnpm", "build"]
+  },
+  "guardrails": {
+    "driftCheck": {
+      "enabled": true,
+      "ignoreGlobs": ["pnpm-lock.yaml", "**/dist/**"]
+    },
+    "piiAudit": {
+      "enabled": true,
+      "extraPatterns": []
+    }
+  }
+}

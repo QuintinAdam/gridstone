@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "displayName": "Python (uv)",
+  "defaultPreset": "quick-strike",
+  "defaultBranch": "main",
+  "agentDocs": ["AGENTS.md", "CLAUDE.md"],
+  "skillDirs": [".agents/skills"],
+  "globs": {
+    "backend": ["src/**/*.py", "tests/**/*.py"],
+    "docsOnly": ["docs/**/*.md", "*.md"]
+  },
+  "commands": {
+    "lint": ["uv", "run", "ruff", "check", "."],
+    "format": ["uv", "run", "ruff", "format", "--check", "."],
+    "typecheck": ["uv", "run", "mypy", "src"],
+    "test": ["uv", "run", "pytest"]
+  },
+  "guardrails": {
+    "driftCheck": {
+      "enabled": true,
+      "ignoreGlobs": ["uv.lock", ".venv/**"]
+    },
+    "piiAudit": {
+      "enabled": true,
+      "extraPatterns": []
+    }
+  }
+}

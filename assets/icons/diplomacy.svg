@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#C89B3C" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" role="img" aria-label="Diplomacy">
+  <!-- Diplomacy: Two interlocked hexagonal seals joined by a diamond clasp -->
+  <polygon points="8,4.5 12.5,7 12.5,12.5 8,15 3.5,12.5 3.5,7" fill="#C89B3C" fill-opacity="0.14"/>
+  <polygon points="16,9 20.5,11.5 20.5,17 16,19.5 11.5,17 11.5,11.5" fill="#C89B3C" fill-opacity="0.14"/>
+  <polygon points="12,10 14,12 12,14 10,12" fill="#0D0F12" stroke="#C89B3C"/>
+</svg>

@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check-build-test:
+    name: Build, lint & test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm 11
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint & format check (Biome)
+        run: pnpm exec biome check .
+
+      - name: Typecheck & build packages (tsc -b)
+        run: pnpm exec tsc -b
+
+      - name: Run unit & integration tests (Vitest)
+        run: pnpm exec vitest run
+
+      - name: Build web SPA (Vite)
+        run: pnpm --filter @gridstone/web build
+
+      - name: Validate templates JSON & YAML
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            for (const dir of ["templates/repos", "templates/themes"]) {
+              if (!fs.existsSync(dir)) continue;
+              for (const f of fs.readdirSync(dir).filter(x => x.endsWith(".json"))) {
+                JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
+              }
+            }
+          '
+
+      - name: Compile native macOS shell (swiftc)
+        if: runner.os == 'macOS'
+        run: |
+          bash -n scripts/build-macos-shell.sh
+          bash -n scripts/bundle-macos-app.sh
+          bash scripts/build-macos-shell.sh
+
+  e2e:
+    name: Playwright E2E (Chromium)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    needs: check-build-test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm 11
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build monorepo
+        run: pnpm build
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run Playwright E2E suite
+        run: pnpm e2e
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+          if-no-files-found: ignore

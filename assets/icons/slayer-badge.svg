@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#C89B3C" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" role="img" aria-label="Slayer Task Badge">
+  <!-- Slayer: Notched pentagonal stone crest with three diagonal tally incisions -->
+  <polygon points="4.5,3.5 19.5,3.5 19.5,14.5 12,21 4.5,14.5" fill="#C89B3C" fill-opacity="0.14"/>
+  <path d="M8 7.5L11.5 13M10.5 7L14 12.5M13 7.5L16.5 13"/>
+  <path d="M9.5 15.5H14.5" stroke-width="1.15"/>
+</svg>

@@ -1,0 +1,28 @@
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+      - duplicate
+    authors:
+      - dependabot[bot]
+  categories:
+    - title: "Security"
+      labels:
+        - security
+    - title: "Features"
+      labels:
+        - enhancement
+        - feature
+    - title: "Runtime Adapters"
+      labels:
+        - runtime
+    - title: "Bug Fixes"
+      labels:
+        - bug
+    - title: "Documentation & Templates"
+      labels:
+        - documentation
+        - template
+    - title: "Maintenance"
+      labels:
+        - "*"

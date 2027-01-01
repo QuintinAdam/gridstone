@@ -1,0 +1,38 @@
+name: Feature Request
+description: Propose an improvement to pipelines, UX, progression, plugins, security guardrails, or CLI workflows.
+title: "[feat]: "
+labels: ["enhancement", "triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What workflow friction or missing capability does this solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the ideal CLI flag, UI surface, preset behavior, or API contract.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: stealth
+    attributes:
+      label: Stealth Mode Impact
+      options:
+        - Neutral engineering feature (same in both modes)
+        - Has RPG / craft framing with a neutral Stealth label
+        - Should be hidden in Stealth Mode (`stealthHidden: true`)
+        - Not applicable / unsure
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any existing presets, templates, or plugin hooks that almost cover this?

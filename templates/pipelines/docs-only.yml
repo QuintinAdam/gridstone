@@ -1,0 +1,63 @@
+version: 1
+id: docs-only
+name: Docs Only
+description: Fast, scoped documentation update pipeline with drift verification and optional PR watch.
+defaults:
+  worktree: true
+  budgetUsd: 1.5
+  circuitBreakers:
+    maxTurnsPerStage: 20
+    maxCostUsd: 1.5
+    maxWallClockMs: 900000
+    identicalToolCallLimit: 3
+stages:
+  - id: plan-docs
+    label: Outline Docs Changes
+    kind: agent
+    mode: read-only
+    promptTemplate: plan
+
+  - id: edit-docs
+    label: Edit Documentation
+    kind: agent
+    mode: edit
+    needs: [plan-docs]
+    checkpointBefore: true
+    checkpointAfter: true
+
+  - id: check-drift
+    label: Scope Drift Check
+    kind: guardrail
+    lane: verify
+    needs: [edit-docs]
+    guardrail:
+      type: drift_checker
+      model: fast-cheap
+      failOn: major_drift
+
+  - id: check-todos
+    label: Todo Reconciliation
+    kind: guardrail
+    lane: verify
+    needs: [edit-docs]
+    guardrail:
+      type: todo_reconcile
+      failOnUncheckedPlanItems: true
+
+  - id: review-docs
+    label: Editorial Review
+    kind: agent
+    lane: verify
+    mode: read-only
+    needs: [edit-docs]
+
+  - id: pr-watch
+    label: PR Watch
+    kind: pr_watch
+    needs: [check-drift, check-todos, review-docs]
+    prWatch:
+      draft: true
+      attachAuditedMedia: false
+      watchChecks: true
+      watchReviewThreads: true
+      maxAutoFixIterations: 1

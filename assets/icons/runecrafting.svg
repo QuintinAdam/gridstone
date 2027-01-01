@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#C89B3C" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" role="img" aria-label="Runecrafting">
+  <!-- Runecrafting: Tall carved stone tablet with angular orthogonal circuit-glyph and central node -->
+  <polygon points="7,2.5 17,2.5 19.5,5.5 19.5,18.5 17,21.5 7,21.5 4.5,18.5 4.5,5.5" fill="#C89B3C" fill-opacity="0.14"/>
+  <path d="M12 6V18M8 9.5H16M8 14.5H16" stroke-width="1.25"/>
+  <rect x="10.2" y="10.2" width="3.6" height="3.6" transform="rotate(45 12 12)" fill="#C89B3C" stroke="#C89B3C"/>
+</svg>

@@ -1,0 +1,1304 @@
+<!doctype html>
+<html lang="en" data-theme="obsidian-stone" data-stealth="false">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Gridstone — Local-First Multi-Repo AI Agent Command Center</title>
+  <meta name="description" content="Local-first, gamified multi-repo AI agent command center built on Node.js 22+ node:sqlite, Vue 3, Hono, and a native Swift macOS menu-bar shell." />
+  <meta name="theme-color" content="#0D0F12" />
+  <style>
+    :root,
+    [data-theme="obsidian-stone"] {
+      --gs-bg-canvas: #0D0F12;
+      --gs-bg-surface: #14171C;
+      --gs-bg-elevated: #1B1F26;
+      --gs-bg-subtle: #242A33;
+      --gs-border-subtle: #232832;
+      --gs-border-default: #313845;
+      --gs-border-gold: rgba(200, 155, 60, 0.36);
+      --gs-text-primary: #EDE6D6;
+      --gs-text-secondary: #B5AC9B;
+      --gs-text-muted: #91897B;
+      --gs-accent-primary: #C89B3C;
+      --gs-accent-hover: #E0B85A;
+      --gs-accent-tint: rgba(200, 155, 60, 0.12);
+      --gs-success: #3E9B6E;
+      --gs-danger: #D65A5F;
+      --gs-warning: #D4943A;
+      --gs-info: #6A96C4;
+      --gs-grid-line: rgba(237, 230, 214, 0.035);
+      --gs-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Roboto, Helvetica, Arial, sans-serif;
+      --gs-font-mono: "JetBrains Mono", "SF Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --gs-font-display: Georgia, "Times New Roman", serif;
+    }
+
+    [data-theme="parchment-light"] {
+      --gs-bg-canvas: #F6F2E9;
+      --gs-bg-surface: #EFE9DC;
+      --gs-bg-elevated: #FFFFFF;
+      --gs-bg-subtle: #E6DFCF;
+      --gs-border-subtle: #DED6C5;
+      --gs-border-default: #C9BFA9;
+      --gs-border-gold: rgba(154, 112, 32, 0.42);
+      --gs-text-primary: #1A1C1F;
+      --gs-text-secondary: #4E5259;
+      --gs-text-muted: #62666E;
+      --gs-accent-primary: #845E17;
+      --gs-accent-hover: #704D0D;
+      --gs-accent-tint: rgba(132, 94, 23, 0.10);
+      --gs-success: #1E6F49;
+      --gs-danger: #A62D33;
+      --gs-warning: #8C5810;
+      --gs-info: #2C5E92;
+      --gs-grid-line: rgba(26, 28, 31, 0.045);
+    }
+
+    [data-theme="iron-slate"] {
+      --gs-bg-canvas: #0F1115;
+      --gs-bg-surface: #171A21;
+      --gs-bg-elevated: #1E222B;
+      --gs-bg-subtle: #272C37;
+      --gs-border-subtle: #242934;
+      --gs-border-default: #343B49;
+      --gs-border-gold: rgba(139, 164, 200, 0.36);
+      --gs-text-primary: #E8ECF2;
+      --gs-text-secondary: #A7B0C0;
+      --gs-text-muted: #858FA0;
+      --gs-accent-primary: #8BA4C8;
+      --gs-accent-hover: #A9BFE0;
+      --gs-accent-tint: rgba(139, 164, 200, 0.12);
+      --gs-success: #42A376;
+      --gs-danger: #DE6267;
+      --gs-warning: #DDA14A;
+      --gs-info: #6FA0D8;
+      --gs-grid-line: rgba(232, 236, 242, 0.035);
+    }
+
+    [data-stealth="true"] {
+      --gs-font-display: var(--gs-font-sans);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--gs-bg-canvas);
+      background-image:
+        linear-gradient(to right, var(--gs-grid-line) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--gs-grid-line) 1px, transparent 1px);
+      background-size: 32px 32px;
+      color: var(--gs-text-primary);
+      font-family: var(--gs-font-sans);
+      font-size: 15px;
+      line-height: 1.6;
+      transition: background-color 160ms ease, color 160ms ease;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
+    }
+
+    a {
+      color: var(--gs-accent-primary);
+      text-decoration: none;
+    }
+    a:hover { color: var(--gs-accent-hover); text-decoration: underline; }
+
+    button {
+      font-family: inherit;
+      cursor: pointer;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--gs-accent-primary);
+      outline-offset: 2px;
+    }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: color-mix(in srgb, var(--gs-bg-surface) 92%, transparent);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--gs-border-subtle);
+    }
+
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 60px;
+      flex-wrap: wrap;
+      padding: 8px 0;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--gs-text-primary);
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      font-size: 15px;
+      text-decoration: none;
+    }
+    .brand:hover { text-decoration: none; color: var(--gs-accent-hover); }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .theme-group {
+      display: inline-flex;
+      background: var(--gs-bg-canvas);
+      border: 1px solid var(--gs-border-default);
+      border-radius: 6px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .theme-btn {
+      background: transparent;
+      color: var(--gs-text-secondary);
+      border: 0;
+      border-radius: 4px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    .theme-btn[aria-pressed="true"] {
+      background: var(--gs-bg-elevated);
+      color: var(--gs-accent-primary);
+      box-shadow: inset 0 0 0 1px var(--gs-border-gold);
+    }
+
+    .stealth-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--gs-bg-elevated);
+      color: var(--gs-text-primary);
+      border: 1px solid var(--gs-border-default);
+      border-radius: 6px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .stealth-btn[aria-pressed="true"] {
+      border-color: var(--gs-accent-primary);
+      background: var(--gs-accent-tint);
+      color: var(--gs-accent-primary);
+    }
+
+    .kbd {
+      font-family: var(--gs-font-mono);
+      font-size: 10px;
+      color: var(--gs-text-muted);
+      background: var(--gs-bg-subtle);
+      border: 1px solid var(--gs-border-default);
+      border-radius: 3px;
+      padding: 1px 4px;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 64px 0 40px;
+      text-align: center;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-family: var(--gs-font-mono);
+      color: var(--gs-accent-primary);
+      background: var(--gs-accent-tint);
+      border: 1px solid var(--gs-border-gold);
+      border-radius: 999px;
+      padding: 4px 12px;
+      margin-bottom: 20px;
+    }
+
+    h1.hero-title {
+      font-family: var(--gs-font-display);
+      font-size: clamp(32px, 5vw, 52px);
+      line-height: 1.12;
+      letter-spacing: 0.01em;
+      margin: 0 auto 16px;
+      max-width: 820px;
+    }
+
+    .hero-sub {
+      color: var(--gs-text-secondary);
+      font-size: 17px;
+      max-width: 680px;
+      margin: 0 auto 28px;
+    }
+
+    .cta-row {
+      display: flex;
+      justify-content: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 36px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: 6px;
+      font-size: 14px;
+      font-weight: 600;
+      border: 1px solid transparent;
+      text-decoration: none;
+    }
+    .btn:hover { text-decoration: none; }
+
+    .btn-primary {
+      background: var(--gs-accent-primary);
+      color: #0D0F12;
+    }
+    [data-theme="parchment-light"] .btn-primary { color: #FFFFFF; }
+    .btn-primary:hover { background: var(--gs-accent-hover); color: #0D0F12; }
+    [data-theme="parchment-light"] .btn-primary:hover { color: #FFFFFF; }
+
+    .btn-secondary {
+      background: var(--gs-bg-elevated);
+      border-color: var(--gs-border-default);
+      color: var(--gs-text-primary);
+    }
+    .btn-secondary:hover { border-color: var(--gs-accent-primary); color: var(--gs-accent-hover); }
+
+    .stats-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+      max-width: 860px;
+      margin: 0 auto 36px;
+    }
+
+    .stat-card {
+      background: var(--gs-bg-surface);
+      border: 1px solid var(--gs-border-subtle);
+      border-radius: 8px;
+      padding: 14px 16px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .stat-num {
+      font-family: var(--gs-font-mono);
+      font-size: 20px;
+      font-weight: 700;
+      color: var(--gs-accent-primary);
+    }
+
+    .stat-label {
+      font-size: 12px;
+      color: var(--gs-text-muted);
+      margin-top: 2px;
+    }
+
+    .media-frame {
+      background: var(--gs-bg-surface);
+      border: 1px solid var(--gs-border-default);
+      border-radius: 10px;
+      overflow: hidden;
+      margin: 0 auto;
+      max-width: 980px;
+    }
+
+    .media-frame img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .media-placeholder {
+      padding: 40px 24px;
+      color: var(--gs-text-muted);
+      font-family: var(--gs-font-mono);
+      font-size: 13px;
+      text-align: center;
+      border-top: 1px solid var(--gs-border-subtle);
+    }
+
+    /* Sections */
+    section {
+      padding: 52px 0;
+      border-top: 1px solid var(--gs-border-subtle);
+    }
+
+    .section-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 24px;
+    }
+
+    h2 {
+      font-family: var(--gs-font-display);
+      font-size: 28px;
+      margin: 0 0 6px;
+      line-height: 1.2;
+    }
+
+    .section-desc {
+      color: var(--gs-text-secondary);
+      margin: 0;
+      max-width: 680px;
+      font-size: 14px;
+    }
+
+    /* Stealth Notice Banner */
+    .stealth-pill {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-family: var(--gs-font-mono);
+      color: var(--gs-info);
+      background: var(--gs-bg-elevated);
+      border: 1px solid var(--gs-border-default);
+      border-radius: 6px;
+      padding: 4px 10px;
+    }
+    [data-stealth="true"] .stealth-pill { display: inline-flex; }
+    [data-stealth="true"] .rpg-only { display: none !important; }
+
+    /* Pipeline Switcher */
+    .preset-tabs {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+
+    .preset-tab {
+      background: var(--gs-bg-surface);
+      border: 1px solid var(--gs-border-default);
+      color: var(--gs-text-secondary);
+      border-radius: 6px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .preset-tab[aria-selected="true"] {
+      background: var(--gs-accent-tint);
+      border-color: var(--gs-accent-primary);
+      color: var(--gs-accent-primary);
+    }
+
+    .preset-panel {
+      background: var(--gs-bg-surface);
+      border: 1px solid var(--gs-border-default);
+      border-radius: 8px;
+      padding: 20px;
+    }
+
+    .stage-flow {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin: 14px 0 18px;
+    }
+
+    .stage-chip {
+      font-family: var(--gs-font-mono);
+      font-size: 12px;
+      background: var(--gs-bg-elevated);
+      border: 1px solid var(--gs-border-default);
+      border-radius: 6px;
+      padding: 6px 10px;
+      color: var(--gs-text-primary);
+    }
+
+    .stage-chip.gate { border-color: var(--gs-warning); color: var(--gs-warning); }
+    .stage-chip.guardrail { border-color: var(--gs-success); color: var(--gs-success); }
+    .stage-chip.parallel { border-color: var(--gs-info); color: var(--gs-info); }
+
+    .stage-arrow {
+      color: var(--gs-text-muted);
+      font-family: var(--gs-font-mono);
+      font-size: 12px;
+    }
+
+    /* 8-Skill Grid */
+    .skills-layout {
+      display: grid;
+      grid-template-columns: 1.4fr 1fr;
+      gap: 18px;
+    }
+    @media (max-width: 820px) {
+      .skills-layout { grid-template-columns: 1fr; }
+    }
+
+    .skill-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+    @media (max-width: 640px) {
+      .skill-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    .skill-tile {
+      text-align: left;
+      background: var(--gs-bg-surface);
+      border: 1px solid var(--gs-border-default);
+      border-radius: 8px;
+      padding: 12px;
+      color: var(--gs-text-primary);
+      font-variant-numeric: tabular-nums;
+      transition: border-color 120ms ease, background-color 120ms ease;
+    }
+
+    .skill-tile:hover {
+      background: var(--gs-bg-elevated);
+      border-color: var(--gs-border-gold);
+    }
+
+    .skill-tile[aria-pressed="true"] {
+      background: var(--gs-bg-elevated);
+      border-color: var(--gs-accent-primary);
+      box-shadow: inset 0 0 0 1px var(--gs-border-gold);
+    }
+
+    .skill-name {
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+
+    .skill-lv {
+      font-family: var(--gs-font-mono);
+      font-size: 12px;
+      color: var(--gs-accent-primary);
+    }
+
+    .skill-bar {
+      height: 4px;
+      background: var(--gs-bg-subtle);
+      border-radius: 2px;
+      overflow: hidden;
+      margin-top: 8px;
+    }
+
+    .skill-bar > span {
+      display: block;
+      height: 100%;
+      background: var(--gs-accent-primary);
+    }
+
+    .skill-detail {
+      background: var(--gs-bg-surface);
+      border: 1px solid var(--gs-border-default);
+      border-radius: 8px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .meta-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-family: var(--gs-font-mono);
+      font-size: 12px;
+      color: var(--gs-text-muted);
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 4px;
+      background: var(--gs-bg-subtle);
+      border: 1px solid var(--gs-border-default);
+      color: var(--gs-text-secondary);
+      font-family: var(--gs-font-mono);
+      font-size: 11px;
+    }
+
+    /* Quick Start Cards */
+    .cmd-list {
+      display: grid;
+      gap: 10px;
+    }
+
+    .cmd-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--gs-bg-surface);
+      border: 1px solid var(--gs-border-default);
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+
+    .cmd-meta {
+      font-size: 12px;
+      color: var(--gs-text-muted);
+      margin-bottom: 4px;
+    }
+
+    .cmd-code {
+      font-family: var(--gs-font-mono);
+      font-size: 13px;
+      color: var(--gs-text-primary);
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+
+    .copy-btn {
+      flex-shrink: 0;
+      background: var(--gs-bg-elevated);
+      border: 1px solid var(--gs-border-default);
+      color: var(--gs-text-secondary);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-family: var(--gs-font-mono);
+    }
+    .copy-btn:hover { color: var(--gs-accent-primary); border-color: var(--gs-accent-primary); }
+
+    /* Screenshots Gallery */
+    .gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (max-width: 900px) {
+      .gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 520px) {
+      .gallery-grid { grid-template-columns: 1fr; }
+    }
+
+    .shot {
+      background: var(--gs-bg-surface);
+      border: 1px solid var(--gs-border-default);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .shot img {
+      display: block;
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      object-fit: cover;
+      background: var(--gs-bg-elevated);
+    }
+
+    .shot figcaption {
+      padding: 8px 10px;
+      font-size: 12px;
+      color: var(--gs-text-secondary);
+      border-top: 1px solid var(--gs-border-subtle);
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--gs-border-subtle);
+      padding: 32px 0 48px;
+      color: var(--gs-text-muted);
+      font-size: 13px;
+    }
+
+    .footer-inner {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .footer-links {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="#top" class="brand" aria-label="Gridstone Home">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <polygon points="12,2 21,7 21,17 12,22 3,17 3,7" fill="var(--gs-bg-elevated)" stroke="var(--gs-accent-primary)" stroke-width="1.6"/>
+          <path d="M12 6V18M7 9.5H17M7 14.5H17" stroke="var(--gs-accent-primary)" stroke-width="1.1" stroke-opacity="0.78"/>
+          <rect x="10.5" y="10.5" width="3" height="3" fill="var(--gs-accent-primary)"/>
+        </svg>
+        <span>GRIDSTONE</span>
+      </a>
+
+      <div class="controls">
+        <div class="theme-group" role="group" aria-label="Theme Switcher">
+          <button type="button" class="theme-btn" data-set-theme="obsidian-stone" aria-pressed="true">Obsidian Stone</button>
+          <button type="button" class="theme-btn" data-set-theme="parchment-light" aria-pressed="false">Parchment Light</button>
+          <button type="button" class="theme-btn" data-set-theme="iron-slate" aria-pressed="false">Iron Slate</button>
+        </div>
+        <button type="button" id="stealth-toggle" class="stealth-btn" aria-pressed="false" title="Toggle neutral engineering terminology (Cmd+Shift+S / Ctrl+Shift+S)">
+          <span id="stealth-label">Stealth Mode: Off</span>
+          <span class="kbd">⌘⇧S</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero" style="border-top:0;">
+      <div class="container">
+        <div class="eyebrow">
+          <span data-copy-rpg="v0.1.0 · MIT · Zero node-gyp · Ironman Ready" data-copy-stealth="v0.1.0 · MIT · Zero node-gyp · Local-Only Ready">v0.1.0 · MIT · Zero node-gyp · Ironman Ready</span>
+        </div>
+
+        <h1 class="hero-title" data-copy-rpg="Local-first multi-repo AI agent command center" data-copy-stealth="Local-first multi-repo AI agent orchestrator">
+          Local-first multi-repo AI agent command center
+        </h1>
+
+        <p class="hero-sub" data-copy-rpg="Run 9 AI coding runtimes in isolated git worktrees with verifiable DAG pipelines, Trust Hash quarantine, 1-click Stealth Mode, and earned 8-skill craft progression." data-copy-stealth="Run 9 AI coding runtimes in isolated git worktrees with validated DAG pipelines, Trust Hash quarantine, strict local-only execution, and verified engineering metrics.">
+          Run 9 AI coding runtimes in isolated git worktrees with verifiable DAG pipelines, Trust Hash quarantine, 1-click Stealth Mode, and earned 8-skill craft progression.
+        </p>
+
+        <div class="cta-row">
+          <a class="btn btn-primary" href="#quick-start">60-Second Quick Start</a>
+          <a class="btn btn-secondary" href="https://github.com/gridstone-dev/gridstone">GitHub Repository</a>
+          <a class="btn btn-secondary" href="https://github.com/gridstone-dev/gridstone/wiki">Read the Wiki</a>
+        </div>
+
+        <div class="stats-strip">
+          <div class="stat-card">
+            <div class="stat-num">9</div>
+            <div class="stat-label">Normalized RuntimeIds</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-num">5</div>
+            <div class="stat-label">Built-In Pipeline Presets</div>
+          </div>
+          <div class="stat-card rpg-only">
+            <div class="stat-num">8 / 792</div>
+            <div class="stat-label">Skills / Max Total Level</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-num">127.0.0.1</div>
+            <div class="stat-label">Fail-Closed Local Bind</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-num">0</div>
+            <div class="stat-label">node-gyp Native Builds</div>
+          </div>
+        </div>
+
+        <div class="media-frame">
+          <img
+            src="docs/promo/gridstone-preview.gif"
+            alt="Gridstone interactive preview animation"
+            onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='../promo/gridstone-preview.gif';}else if(this.dataset.fb==='1'){this.dataset.fb='2';this.src='../hero-banner.png';}else{this.style.display='none';}"
+          />
+          <div class="media-placeholder">
+            Preview clip: <a href="docs/promo/gridstone-launch.mp4"><code>docs/promo/gridstone-launch.mp4</code></a> ·
+            Press <span class="kbd">⌘⇧S</span> / <span class="kbd">Ctrl+Shift+S</span> to test live Stealth Mode rewriting right on this page.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="pipelines">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2 data-copy-rpg="5 Customizable Pipeline Presets" data-copy-stealth="5 Built-In Execution Workflows">5 Customizable Pipeline Presets</h2>
+            <p class="section-desc">
+              Zod-validated YAML/JSON DAGs with Kahn topological sorting, parallel fan-out lanes, git-tree checkpoints, drift checking, todo reconciliation, and screenshot PII audits.
+            </p>
+          </div>
+          <span class="stealth-pill">Stealth Mode Active — neutral labels</span>
+        </div>
+
+        <div class="preset-tabs" role="tablist" aria-label="Pipeline presets" id="preset-tabs"></div>
+        <div class="preset-panel" role="tabpanel" id="preset-panel">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <strong id="preset-title" style="font-size:17px;"></strong>
+            <div class="meta-row">
+              <span class="badge" id="preset-id"></span>
+              <span class="badge" id="preset-worktree"></span>
+            </div>
+          </div>
+          <p id="preset-desc" style="color:var(--gs-text-secondary);font-size:14px;margin:8px 0 0;"></p>
+          <div class="stage-flow" id="preset-stages"></div>
+          <div class="cmd-row" style="margin-top:8px;">
+            <code class="cmd-code" id="preset-cmd"></code>
+            <button type="button" class="copy-btn" data-copy-target="preset-cmd">Copy</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="skills">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2 data-copy-rpg="The 8-Skill Engineering Grid" data-copy-stealth="8 Verified Engineering Disciplines">The 8-Skill Engineering Grid</h2>
+            <p class="section-desc" data-copy-rpg="Proof-carrying XP stored inside ~/.gridstone/state.db with UNIQUE dedupe keys. Level 92 is half of 99 — zero XP for raw tokens or failed runs." data-copy-stealth="Outcome-verified engineering signals recorded locally in ~/.gridstone/state.db. RPG scores and XP overlays hide automatically in Stealth Mode.">
+              Proof-carrying XP stored inside <code>~/.gridstone/state.db</code> with <code>UNIQUE dedupe_key</code>. Level 92 is half of 99 — zero XP for raw tokens or failed runs.
+            </p>
+          </div>
+          <span class="badge rpg-only">Total Level: 412 / 792 (Demo)</span>
+        </div>
+
+        <div class="skills-layout">
+          <div class="skill-grid" id="skill-grid" role="group" aria-label="Engineering skills"></div>
+          <aside class="skill-detail" id="skill-detail">
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+                <strong id="detail-name" style="font-size:18px;">Architecture</strong>
+                <span class="badge rpg-only" id="detail-level">Lv 54 · Mithril</span>
+              </div>
+              <p id="detail-focus" style="color:var(--gs-text-secondary);margin:0 0 12px;font-size:14px;"></p>
+              <div style="font-size:12px;color:var(--gs-text-muted);margin-bottom:6px;font-family:var(--gs-font-mono);">VERIFIED TRIGGERS</div>
+              <ul id="detail-triggers" style="margin:0;padding-left:18px;font-size:13px;color:var(--gs-text-primary);"></ul>
+            </div>
+            <div class="meta-row">
+              <span class="badge" id="detail-id">architecture</span>
+              <span class="badge rpg-only" id="detail-xp">148,920 XP</span>
+              <span class="badge" data-copy-rpg="Evidence-Backed" data-copy-stealth="Audit-Backed">Evidence-Backed</span>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <section id="quick-start">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2>60-Second Quick Start</h2>
+            <p class="section-desc">
+              Requires Node.js <code>&gt;= 22.13.0</code>, pnpm <code>&gt;= 10.0.0</code>, and Git <code>&gt;= 2.38</code>. All state stays inside <code>~/.gridstone/state.db</code>.
+            </p>
+          </div>
+        </div>
+
+        <div class="cmd-list">
+          <div class="cmd-row">
+            <div style="min-width:0;">
+              <div class="cmd-meta">1. Clone, install &amp; build (zero node-gyp)</div>
+              <code class="cmd-code" id="cmd-1">git clone https://github.com/gridstone-dev/gridstone.git &amp;&amp; cd gridstone &amp;&amp; pnpm install &amp;&amp; pnpm build</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy-target="cmd-1">Copy</button>
+          </div>
+          <div class="cmd-row">
+            <div style="min-width:0;">
+              <div class="cmd-meta">2. Auto-detect stack &amp; register a git repository</div>
+              <code class="cmd-code" id="cmd-2">gridstone add ~/Code/my-app</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy-target="cmd-2">Copy</button>
+          </div>
+          <div class="cmd-row">
+            <div style="min-width:0;">
+              <div class="cmd-meta">3. Probe all 9 AI runtimes safely (read-only &amp; redacted)</div>
+              <code class="cmd-code" id="cmd-3">gridstone doctor --redact</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy-target="cmd-3">Copy</button>
+          </div>
+          <div class="cmd-row">
+            <div style="min-width:0;">
+              <div class="cmd-meta">4. Start daemon in demo mode (deterministic mock data)</div>
+              <code class="cmd-code" id="cmd-4">gridstone start --demo</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy-target="cmd-4">Copy</button>
+          </div>
+          <div class="cmd-row">
+            <div style="min-width:0;">
+              <div class="cmd-meta">5. Export self-contained 520×220 SVG card</div>
+              <code class="cmd-code" id="cmd-5">gridstone export-card --out card.svg --theme dark --handle your-handle</code>
+            </div>
+            <button type="button" class="copy-btn" data-copy-target="cmd-5">Copy</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="gallery">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2>Interface Gallery</h2>
+            <p class="section-desc">
+              Built with Vue 3, Vite 6, Tailwind v4, virtualized 60 FPS log streaming, and an installable <code>/m/</code> mobile triage PWA.
+            </p>
+          </div>
+        </div>
+
+        <div class="gallery-grid" id="gallery-grid">
+          <figure class="shot">
+            <img src="docs/screenshots/home-dark.png" alt="Obsidian Stone Home" loading="lazy" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='../screenshots/home-dark.png';}"/>
+            <figcaption>Obsidian Stone (Dark)</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="docs/screenshots/home-light.png" alt="Parchment Light Home" loading="lazy" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='../screenshots/home-light.png';}"/>
+            <figcaption>Parchment Light</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="docs/screenshots/stealth-mode.png" alt="Stealth Mode" loading="lazy" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='../screenshots/stealth-mode.png';}"/>
+            <figcaption>Stealth Mode (⌘⇧S)</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="docs/screenshots/skill-grid.png" alt="Skill Grid" loading="lazy" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='../screenshots/skill-grid.png';}"/>
+            <figcaption data-copy-rpg="8-Skill Grid &amp; XP" data-copy-stealth="Engineering Disciplines">8-Skill Grid &amp; XP</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="docs/screenshots/pipeline-builder.png" alt="Pipeline Builder" loading="lazy" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='../screenshots/pipeline-builder.png';}"/>
+            <figcaption>Pipeline DAG Builder</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="docs/screenshots/add-repo-wizard.png" alt="Add Repo Wizard" loading="lazy" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='../screenshots/add-repo-wizard.png';}"/>
+            <figcaption>Add Repo &amp; Trust Hash</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="docs/screenshots/runtimes-hub.png" alt="Runtimes Hub" loading="lazy" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='../screenshots/runtimes-hub.png';}"/>
+            <figcaption>Runtimes &amp; Doctor Hub</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="docs/screenshots/mobile-inbox.png" alt="Mobile Inbox" loading="lazy" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='../screenshots/mobile-inbox.png';}"/>
+            <figcaption>Mobile /m/ PWA Inbox</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div><strong>Gridstone</strong> — MIT License © 2027 Gridstone Contributors</div>
+      <div class="footer-links">
+        <a href="https://github.com/gridstone-dev/gridstone">GitHub</a>
+        <a href="https://github.com/gridstone-dev/gridstone/wiki">Wiki</a>
+        <a href="https://github.com/gridstone-dev/gridstone/blob/main/CONTRIBUTING.md">Contributing</a>
+        <a href="https://github.com/gridstone-dev/gridstone/blob/main/SECURITY.md">Security</a>
+        <a href="https://github.com/gridstone-dev/gridstone/blob/main/CHANGELOG.md">Changelog</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const stealthBtn = document.getElementById("stealth-toggle");
+      const stealthLabel = document.getElementById("stealth-label");
+      const themeBtns = Array.from(document.querySelectorAll("[data-set-theme]"));
+
+      const PRESETS = [
+        {
+          id: "full-quest",
+          name: "Full Quest",
+          stealthName: "Standard Pipeline",
+          worktree: "Isolated git worktree",
+          desc: "End-to-end feature workflow with plan approval, conditional UI design & browser QA, parallel verification fan-out, PII scrubbing, and PR CI watch.",
+          stages: [
+            { label: "Plan", kind: "agent" },
+            { label: "Plan Approval", kind: "gate" },
+            { label: "Design [UI]", kind: "agent" },
+            { label: "Build", kind: "agent" },
+            { label: "Simplify", kind: "agent" },
+            { label: "Lint + Tests + Browser QA [UI] + Review", kind: "parallel" },
+            { label: "Drift + Todo Reconcile", kind: "guardrail" },
+            { label: "Screenshot PII Audit", kind: "guardrail" },
+            { label: "Wrap Up", kind: "agent" },
+            { label: "PR Watch", kind: "parallel" }
+          ]
+        },
+        {
+          id: "quick-strike",
+          name: "Quick Strike",
+          stealthName: "Focused Task",
+          worktree: "Worktree or branch",
+          desc: "Lean path for well-scoped changes: formulate a crisp plan, implement inside a worktree, verify, and prepare a PR.",
+          stages: [
+            { label: "Plan", kind: "agent" },
+            { label: "Build", kind: "agent" },
+            { label: "Verify", kind: "guardrail" },
+            { label: "PR", kind: "parallel" }
+          ]
+        },
+        {
+          id: "slayer-task",
+          name: "Slayer Task",
+          stealthName: "Issue Fix",
+          worktree: "Isolated git worktree",
+          desc: "Targeted issue or aged TODO elimination anchored on a verified Red→Green reproduction and drift check.",
+          stages: [
+            { label: "Load Issue / TODO", kind: "agent" },
+            { label: "Red→Green Fix", kind: "agent" },
+            { label: "Verify + Drift Check", kind: "guardrail" },
+            { label: "PR Ready", kind: "gate" }
+          ]
+        },
+        {
+          id: "clue-trail",
+          name: "Clue Trail",
+          stealthName: "Root-Cause Investigation",
+          worktree: "Strictly read-only (Steps 1–4)",
+          desc: "Diagnostic investigation mode that locks source edits until root cause is verified with concrete evidence.",
+          stages: [
+            { label: "Observe", kind: "agent" },
+            { label: "Hypothesize", kind: "agent" },
+            { label: "Gather Evidence", kind: "agent" },
+            { label: "Verify Root Cause", kind: "guardrail" },
+            { label: "Recommend Fix", kind: "gate" }
+          ]
+        },
+        {
+          id: "review-only",
+          name: "Review Only",
+          stealthName: "Code Review",
+          worktree: "Read-only diff inspection",
+          desc: "Four parallel read-only reviewers covering security, correctness, performance, and conventions, joined by deduplication.",
+          stages: [
+            { label: "Checkout Diff", kind: "agent" },
+            { label: "Security", kind: "parallel" },
+            { label: "Correctness", kind: "parallel" },
+            { label: "Performance", kind: "parallel" },
+            { label: "Conventions", kind: "parallel" },
+            { label: "Deduplicated Findings Gate", kind: "gate" }
+          ]
+        }
+      ];
+
+      const SKILLS = [
+        {
+          id: "architecture",
+          name: "Architecture",
+          stealthName: "Planning & Diagnosis",
+          level: 54,
+          bracket: "Mithril",
+          xp: "148,920 XP",
+          pct: 62,
+          focus: "Plan clearly and confirm root causes before modifying code.",
+          triggers: [
+            "Approved plan merged with green CI",
+            "Verified Clue Trail root-cause report",
+            "Architecture Decision Record (ADR) merged"
+          ],
+          stealthTriggers: [
+            "Approved plan merged with green CI",
+            "Verified root-cause investigation report",
+            "Architecture Decision Record (ADR) merged"
+          ]
+        },
+        {
+          id: "smithing",
+          name: "Smithing",
+          stealthName: "Change Quality",
+          level: 61,
+          bracket: "Adamant",
+          xp: "312,480 XP",
+          pct: 74,
+          focus: "Forge focused, clean, minimal-drift pull requests inside isolated worktrees.",
+          triggers: [
+            "Isolated worktree PR merged with green CI",
+            "Net-negative complexity refactor PR",
+            "Zero-drift completion bonus"
+          ]
+        },
+        {
+          id: "warding",
+          name: "Warding",
+          stealthName: "Verification & Safety",
+          level: 58,
+          bracket: "Mithril",
+          xp: "225,110 XP",
+          pct: 80,
+          focus: "Verify behavior, scrub secrets/PII, and honor scope circuit breakers.",
+          triggers: [
+            "Verified Red→Green test proof",
+            "Secret or PII catch fixed before merge",
+            "Green CI with positive coverage delta"
+          ]
+        },
+        {
+          id: "slayer",
+          name: "Slayer",
+          stealthName: "Issue Resolution",
+          level: 49,
+          bracket: "Mithril",
+          xp: "92,640 XP",
+          pct: 55,
+          focus: "Eliminate assigned GitHub issues and aged technical debt systematically.",
+          triggers: [
+            "Close assigned Slayer Task via merged PR",
+            "Clear >30-day TODO/FIXME items",
+            "Clean streak milestones (10th, 50th, 100th)"
+          ],
+          stealthTriggers: [
+            "Close assigned issue via merged PR",
+            "Clear >30-day TODO/FIXME items",
+            "Consistent completion cadence"
+          ]
+        },
+        {
+          id: "alchemy",
+          name: "Alchemy",
+          stealthName: "Cost & Routing Efficiency",
+          level: 52,
+          bracket: "Mithril",
+          xp: "123,800 XP",
+          pct: 48,
+          focus: "Right-size models, keep context lean, and run local models under budget.",
+          triggers: [
+            "Smart model tier routing under budget",
+            "Context compaction below 80% ceiling",
+            "Verified Ironman local-only execution"
+          ],
+          stealthTriggers: [
+            "Right-sized model routing under budget",
+            "Context compaction below 80% ceiling",
+            "Verified Local-Only execution"
+          ]
+        },
+        {
+          id: "agility",
+          name: "Agility",
+          stealthName: "Parallel Throughput",
+          level: 47,
+          bracket: "Mithril",
+          xp: "78,340 XP",
+          pct: 41,
+          focus: "Sustain clean parallel git worktree execution across multiple repos.",
+          triggers: [
+            "2+ concurrent green worktrees merged",
+            "Zero-conflict rebase completion",
+            "Clean worktree pruning & cross-repo linked PRs"
+          ]
+        },
+        {
+          id: "diplomacy",
+          name: "Diplomacy",
+          stealthName: "Review Craft",
+          level: 50,
+          bracket: "Mithril",
+          xp: "105,710 XP",
+          pct: 66,
+          focus: "Deliver crisp PR evidence and resolve review feedback cleanly.",
+          triggers: [
+            "Resolve all review threads + merge",
+            "Structured PR evidence summary attached",
+            "First-pass peer approval"
+          ]
+        },
+        {
+          id: "runecrafting",
+          name: "Runecrafting",
+          stealthName: "Reusable Automation",
+          level: 41,
+          bracket: "Mithril",
+          xp: "42,150 XP",
+          pct: 32,
+          focus: "Author reusable skills, custom pipelines, and validated plugins (slowest 99).",
+          triggers: [
+            "Custom skill verified across 3 green runs",
+            "Custom pipeline preset merged to main",
+            "Conformance-tested plugin reused across repos"
+          ]
+        }
+      ];
+
+      let state = {
+        stealth: false,
+        presetId: "full-quest",
+        skillId: "architecture"
+      };
+
+      function applyTheme(theme) {
+        root.setAttribute("data-theme", theme);
+        themeBtns.forEach(function (btn) {
+          btn.setAttribute("aria-pressed", String(btn.dataset.setTheme === theme));
+        });
+      }
+
+      function applyStaticCopy() {
+        document.querySelectorAll("[data-copy-rpg]").forEach(function (el) {
+          el.textContent = state.stealth ? el.dataset.copyStealth : el.dataset.copyRpg;
+        });
+      }
+
+      function renderPresets() {
+        const tabsEl = document.getElementById("preset-tabs");
+        tabsEl.innerHTML = "";
+        PRESETS.forEach(function (p) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "preset-tab";
+          btn.setAttribute("role", "tab");
+          btn.setAttribute("aria-selected", String(p.id === state.presetId));
+          btn.textContent = state.stealth ? p.stealthName : p.name;
+          btn.addEventListener("click", function () {
+            state.presetId = p.id;
+            renderPresets();
+          });
+          tabsEl.appendChild(btn);
+        });
+
+        const active = PRESETS.find(function (p) { return p.id === state.presetId; }) || PRESETS[0];
+        document.getElementById("preset-title").textContent = state.stealth ? active.stealthName : active.name;
+        document.getElementById("preset-id").textContent = active.id;
+        document.getElementById("preset-worktree").textContent = active.worktree;
+        document.getElementById("preset-desc").textContent = active.desc;
+        document.getElementById("preset-cmd").textContent = "gridstone run my-app --preset " + active.id + " --dry-run";
+
+        const stagesEl = document.getElementById("preset-stages");
+        stagesEl.innerHTML = "";
+        active.stages.forEach(function (st, idx) {
+          if (idx > 0) {
+            const arrow = document.createElement("span");
+            arrow.className = "stage-arrow";
+            arrow.textContent = "→";
+            stagesEl.appendChild(arrow);
+          }
+          const chip = document.createElement("span");
+          chip.className = "stage-chip " + st.kind;
+          chip.textContent = st.label;
+          stagesEl.appendChild(chip);
+        });
+      }
+
+      function renderSkills() {
+        const gridEl = document.getElementById("skill-grid");
+        gridEl.innerHTML = "";
+        SKILLS.forEach(function (sk) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "skill-tile";
+          btn.setAttribute("aria-pressed", String(sk.id === state.skillId));
+
+          const name = document.createElement("div");
+          name.className = "skill-name";
+          name.textContent = state.stealth ? sk.stealthName : sk.name;
+          btn.appendChild(name);
+
+          if (!state.stealth) {
+            const lv = document.createElement("div");
+            lv.className = "skill-lv";
+            lv.textContent = "Lv " + sk.level;
+            btn.appendChild(lv);
+
+            const bar = document.createElement("div");
+            bar.className = "skill-bar";
+            const fill = document.createElement("span");
+            fill.style.width = sk.pct + "%";
+            bar.appendChild(fill);
+            btn.appendChild(bar);
+          } else {
+            const sub = document.createElement("div");
+            sub.style.fontSize = "11px";
+            sub.style.color = "var(--gs-text-muted)";
+            sub.style.fontFamily = "var(--gs-font-mono)";
+            sub.textContent = "verified metric";
+            btn.appendChild(sub);
+          }
+
+          btn.addEventListener("click", function () {
+            state.skillId = sk.id;
+            renderSkills();
+          });
+          gridEl.appendChild(btn);
+        });
+
+        const active = SKILLS.find(function (sk) { return sk.id === state.skillId; }) || SKILLS[0];
+        document.getElementById("detail-name").textContent = state.stealth ? active.stealthName : active.name;
+        document.getElementById("detail-level").textContent = "Lv " + active.level + " · " + active.bracket;
+        document.getElementById("detail-focus").textContent = active.focus;
+        document.getElementById("detail-id").textContent = active.id;
+        document.getElementById("detail-xp").textContent = active.xp;
+
+        const list = document.getElementById("detail-triggers");
+        list.innerHTML = "";
+        const triggers = state.stealth && active.stealthTriggers ? active.stealthTriggers : active.triggers;
+        triggers.forEach(function (t) {
+          const li = document.createElement("li");
+          li.textContent = t;
+          list.appendChild(li);
+        });
+      }
+
+      function setStealth(enabled) {
+        state.stealth = Boolean(enabled);
+        root.setAttribute("data-stealth", String(state.stealth));
+        stealthBtn.setAttribute("aria-pressed", String(state.stealth));
+        stealthLabel.textContent = state.stealth ? "Stealth Mode: On" : "Stealth Mode: Off";
+        if (state.stealth && root.getAttribute("data-theme") === "obsidian-stone") {
+          applyTheme("iron-slate");
+        }
+        applyStaticCopy();
+        renderPresets();
+        renderSkills();
+      }
+
+      themeBtns.forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          applyTheme(btn.dataset.setTheme);
+        });
+      });
+
+      stealthBtn.addEventListener("click", function () {
+        setStealth(!state.stealth);
+      });
+
+      document.addEventListener("keydown", function (e) {
+        if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "s") {
+          e.preventDefault();
+          setStealth(!state.stealth);
+        }
+      });
+
+      document.querySelectorAll("[data-copy-target]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          const target = document.getElementById(btn.dataset.copyTarget);
+          if (!target) return;
+          const text = target.textContent || "";
+          const done = function () {
+            const orig = btn.textContent;
+            btn.textContent = "Copied!";
+            setTimeout(function () { btn.textContent = orig; }, 1200);
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done).catch(done);
+          } else {
+            done();
+          }
+        });
+      });
+
+      applyStaticCopy();
+      renderPresets();
+      renderSkills();
+    })();
+  </script>
+</body>
+</html>

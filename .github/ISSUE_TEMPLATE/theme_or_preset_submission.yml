@@ -1,0 +1,44 @@
+name: Theme or Preset Submission
+description: Submit a starter `.gridstone.json` repo profile, pipeline YAML preset, or WCAG-verified custom theme for `templates/`.
+title: "[template]: "
+labels: ["template", "enhancement"]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Submission Type
+      options:
+        - Repo Profile (`templates/repos/*.gridstone.json`)
+        - Pipeline Preset (`templates/pipelines/*.yml`)
+        - Custom Theme (`templates/themes/*.json`)
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Description & Target Stack / Aesthetic
+      placeholder: Explain what stack, workflow, or visual palette this template serves.
+    validations:
+      required: true
+
+  - type: textarea
+    id: payload
+    attributes:
+      label: JSON or YAML Definition
+      render: yaml
+      placeholder: Paste the full JSON/YAML definition (use `string[]` argv arrays only for commands).
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Verification Checklist
+      options:
+        - label: Commands use `string[]` argv arrays only (zero raw shell strings).
+          required: true
+        - label: If submitting a theme, all readable foreground tokens pass WCAG AA (`>= 4.5:1`) against `--gs-bg-canvas`.
+          required: false
+        - label: If submitting a pipeline preset, stage IDs are unique and DAG dependencies are acyclic.
+          required: false
