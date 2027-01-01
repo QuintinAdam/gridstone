@@ -21,10 +21,12 @@ extraResources:
 
 mac:
   target:
-    - dmg
-    - zip
-  arch:
-    - arm64
+    - target: dmg
+      arch:
+        - arm64
+    - target: zip
+      arch:
+        - arm64
   icon: ../../assets/icon.icns
   category: public.app-category.developer-tools
   hardenedRuntime: true
