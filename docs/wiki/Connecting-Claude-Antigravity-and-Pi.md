@@ -61,7 +61,7 @@ Gridstone **never** invokes credential-dumping commands and **never** reads raw 
 - Isolates stderr so schema warnings in `~/.gemini/settings.json` never corrupt stdout NDJSON parsing.
 
 ### `ollama` & `local-openai`
-- Configure local URLs in `~/.gridstone/settings.json` (`ollamaHost` and `localOpenAiUrl`). See [[Ironman Local Model Guide|Ironman-Local-Model-Guide]] for details.
+- Configure local URLs in `~/.gridstone/settings.json` (`ollamaHost` and `localOpenAiUrl`). See [Ironman Local Model Guide](Ironman-Local-Model-Guide) for details.
 
 ### `mock`
 - Zero-cost deterministic fixture runtime for CI, Playwright E2E, onboarding demos, and dry-run testing.

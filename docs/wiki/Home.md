@@ -15,13 +15,13 @@ Welcome to the official documentation for **Gridstone** (`gridstone`) — a fast
 
 | Guide | What You Will Learn |
 | :--- | :--- |
-| [[Quick Start & Adding Repos|Quick-Start-and-Adding-Repos]] | Build from source, register repos with `gridstone add`, understand `~/.gridstone/` and Trust Hash quarantine. |
-| [[Connecting Claude, Antigravity & Pi|Connecting-Claude-Antigravity-and-Pi]] | Set up all 9 `RuntimeId`s, run safe `gridstone doctor --redact` probes, and review auth methods. |
-| [[Custom Pipelines & Bank Presets|Custom-Pipelines-and-Bank-Presets]] | Author YAML/JSON DAG pipelines, parallel fan-out lanes, guardrails, checkpoints, and 1-click Bank Presets. |
-| [[The 8-Skill System & Stealth Mode|The-8-Skill-System-and-Stealth-Mode]] | How the 1–99 XP curve works, anti-gaming rules, Collection Log, Slayer, Clue Trails, SVG cards, and Stealth Mode. |
-| [[Ironman Local Model Guide|Ironman-Local-Model-Guide]] | Run air-gapped with `ollama`, MLX / `local-openai`, and offline `pi`/`omp` under the 3-layer egress barrier. |
-| [[Mobile & Tailscale Setup|Mobile-Tailscale-Setup]] | Pair phones to the `/m/` mobile triage PWA over Tailscale (`100.64.0.0/10`) using QR fragment codes. |
-| [[Writing Plugins & Custom Themes|Writing-Plugins-and-Custom-Themes]] | Build manifest-validated plugins and WCAG AA-verified custom themes under `~/.gridstone/`. |
+| [Quick Start & Adding Repos](Quick-Start-and-Adding-Repos) | Build from source, register repos with `gridstone add`, understand `~/.gridstone/` and Trust Hash quarantine. |
+| [Connecting Claude, Antigravity & Pi](Connecting-Claude-Antigravity-and-Pi) | Set up all 9 `RuntimeId`s, run safe `gridstone doctor --redact` probes, and review auth methods. |
+| [Custom Pipelines & Bank Presets](Custom-Pipelines-and-Bank-Presets) | Author YAML/JSON DAG pipelines, parallel fan-out lanes, guardrails, checkpoints, and 1-click Bank Presets. |
+| [The 8-Skill System & Stealth Mode](The-8-Skill-System-and-Stealth-Mode) | How the 1–99 XP curve works, anti-gaming rules, Collection Log, Slayer, Clue Trails, SVG cards, and Stealth Mode. |
+| [Ironman Local Model Guide](Ironman-Local-Model-Guide) | Run air-gapped with `ollama`, MLX / `local-openai`, and offline `pi`/`omp` under the 3-layer egress barrier. |
+| [Mobile & Tailscale Setup](Mobile-Tailscale-Setup) | Pair phones to the `/m/` mobile triage PWA over Tailscale (`100.64.0.0/10`) using QR fragment codes. |
+| [Writing Plugins & Custom Themes](Writing-Plugins-and-Custom-Themes) | Build manifest-validated plugins and WCAG AA-verified custom themes under `~/.gridstone/`. |
 
 ## State & Config Map
 
