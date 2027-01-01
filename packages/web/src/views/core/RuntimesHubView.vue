@@ -1,0 +1,191 @@
+<script setup lang="ts">
+import type { HealthPingResult, RuntimeId } from '@gridstone/core';
+import { onMounted, reactive, ref } from 'vue';
+import { apiClient } from '../../api/client';
+import { useGridstoneStore } from '../../stores/gridstone';
+
+const store = useGridstoneStore();
+const scanning = ref(false);
+const pingResults = reactive<Record<string, HealthPingResult>>({});
+const pingBusy = reactive<Record<string, boolean>>({});
+const copiedId = ref<string | null>(null);
+
+async function runDoctorScan(): Promise<void> {
+  scanning.value = true;
+  try {
+    await store.refreshDoctor(false);
+  } finally {
+    scanning.value = false;
+  }
+}
+
+onMounted(() => {
+  if (!store.doctorReport) void runDoctorScan();
+});
+
+async function ping(id: RuntimeId, mode: 'control_plane' | 'minimal_inference'): Promise<void> {
+  pingBusy[`${id}:${mode}`] = true;
+  try {
+    pingResults[`${id}:${mode}`] = await apiClient.pingRuntime(id, mode);
+  } finally {
+    pingBusy[`${id}:${mode}`] = false;
+  }
+}
+
+async function copyCmd(id: string, cmd: readonly string[]): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(cmd.join(' '));
+    copiedId.value = id;
+    setTimeout(() => {
+      if (copiedId.value === id) copiedId.value = null;
+    }, 1500);
+  } catch {
+    // Ignore clipboard failure in non-HTTPS contexts
+  }
+}
+
+function authBadgeColor(state: string): string {
+  if (state === 'authenticated') return 'var(--gs-success)';
+  if (state === 'not_installed' || state === 'daemon_stopped') return 'var(--gs-text-muted)';
+  if (state === 'expired' || state === 'unauthenticated') return 'var(--gs-warning)';
+  return 'var(--gs-danger)';
+}
+
+function getDoctorEntry(id: RuntimeId) {
+  return store.doctorReport?.runtimes.find((r) => r.runtimeId === id) ?? null;
+}
+</script>
+
+<template>
+  <div class="p-6 max-w-5xl mx-auto space-y-5">
+    <div class="flex items-center justify-between gap-4">
+      <div>
+        <h1 class="text-[20px] font-semibold" style="color: var(--gs-text-primary); font-family: var(--gs-font-display);">
+          Runtimes &amp; Sign-In Hub
+        </h1>
+        <p class="text-[12.5px]" style="color: var(--gs-text-muted);">
+          Read-only probes across all 9 supported runtimes. Credentials are never printed or read directly.
+        </p>
+      </div>
+      <button
+        type="button"
+        :disabled="scanning"
+        class="px-3.5 py-1.5 rounded-[6px] text-[12px] font-semibold cursor-pointer disabled:opacity-50"
+        style="background: var(--gs-accent-primary); color: #0D0F12;"
+        @click="runDoctorScan"
+      >
+        {{ scanning ? 'Scanning…' : 'Run Doctor Probe' }}
+      </button>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      <div
+        v-for="rt in store.runtimes"
+        :key="rt.id"
+        class="rounded-[8px] border p-4 flex flex-col gap-3"
+        style="background: var(--gs-bg-surface); border-color: var(--gs-border-subtle);"
+      >
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <div class="text-[13.5px] font-semibold" style="color: var(--gs-text-primary);">
+              {{ rt.capabilities.displayName }}
+            </div>
+            <div class="text-[11px] font-mono" style="color: var(--gs-text-muted);">
+              {{ rt.id }}
+              <span v-if="getDoctorEntry(rt.id)?.auth.version">
+                · v{{ getDoctorEntry(rt.id)?.auth.version }}
+              </span>
+            </div>
+          </div>
+
+          <span
+            v-if="rt.capabilities.supportsIronmanMode"
+            class="text-[10px] px-1.5 py-0.5 rounded font-medium"
+            style="background: var(--gs-accent-tint); color: var(--gs-accent-primary); border: 1px solid var(--gs-border-gold);"
+          >
+            {{ store.stealthMode ? 'Local-Only' : 'Ironman' }}
+          </span>
+        </div>
+
+        <!-- Auth status -->
+        <div v-if="getDoctorEntry(rt.id)" class="space-y-1 text-[12px]">
+          <div class="flex items-center justify-between">
+            <span style="color: var(--gs-text-muted);">State</span>
+            <span
+              class="font-medium font-mono text-[11.5px]"
+              :style="{ color: authBadgeColor(getDoctorEntry(rt.id)?.auth.state ?? 'not_installed') }"
+            >
+              {{ getDoctorEntry(rt.id)?.auth.state }}
+            </span>
+          </div>
+          <div
+            v-if="getDoctorEntry(rt.id)?.auth.accountLabel"
+            class="flex items-center justify-between"
+          >
+            <span style="color: var(--gs-text-muted);">Account</span>
+            <span class="font-mono text-[11.5px] truncate ml-2" style="color: var(--gs-text-secondary);">
+              {{ getDoctorEntry(rt.id)?.auth.accountLabel }}
+            </span>
+          </div>
+
+          <!-- Login command -->
+          <div
+            v-if="getDoctorEntry(rt.id)?.auth.loginCommand?.length"
+            class="mt-2 p-2 rounded border flex items-center justify-between gap-2"
+            style="background: var(--gs-bg-canvas); border-color: var(--gs-border-subtle);"
+          >
+            <code class="text-[11px] font-mono truncate" style="color: var(--gs-text-secondary);">
+              {{ getDoctorEntry(rt.id)?.auth.loginCommand?.join(' ') }}
+            </code>
+            <button
+              type="button"
+              class="text-[10.5px] shrink-0 cursor-pointer"
+              style="color: var(--gs-accent-primary);"
+              @click="copyCmd(rt.id, getDoctorEntry(rt.id)?.auth.loginCommand ?? [])"
+            >
+              {{ copiedId === rt.id ? 'Copied' : 'Copy' }}
+            </button>
+          </div>
+        </div>
+
+        <!-- Ping actions -->
+        <div class="mt-auto pt-2 border-t flex items-center gap-2" style="border-color: var(--gs-border-subtle);">
+          <button
+            type="button"
+            :disabled="pingBusy[`${rt.id}:control_plane`]"
+            class="flex-1 py-1 rounded border text-[11.5px] cursor-pointer disabled:opacity-50"
+            style="border-color: var(--gs-border-default); color: var(--gs-text-secondary);"
+            @click="ping(rt.id, 'control_plane')"
+          >
+            Ping ($0)
+          </button>
+          <button
+            type="button"
+            :disabled="pingBusy[`${rt.id}:minimal_inference`]"
+            class="flex-1 py-1 rounded border text-[11.5px] cursor-pointer disabled:opacity-50"
+            style="border-color: var(--gs-border-default); color: var(--gs-text-secondary);"
+            @click="ping(rt.id, 'minimal_inference')"
+          >
+            Smoke Test
+          </button>
+        </div>
+
+        <div
+          v-if="pingResults[`${rt.id}:control_plane`] || pingResults[`${rt.id}:minimal_inference`]"
+          class="text-[11px] font-mono"
+          :style="{
+            color: (pingResults[`${rt.id}:minimal_inference`] ?? pingResults[`${rt.id}:control_plane`])?.ok
+              ? 'var(--gs-success)'
+              : 'var(--gs-danger)',
+          }"
+        >
+          {{
+            (pingResults[`${rt.id}:minimal_inference`] ?? pingResults[`${rt.id}:control_plane`])?.ok
+              ? `OK · ${(pingResults[`${rt.id}:minimal_inference`] ?? pingResults[`${rt.id}:control_plane`])?.latencyMs}ms`
+              : (pingResults[`${rt.id}:minimal_inference`] ?? pingResults[`${rt.id}:control_plane`])?.errorMessage ?? 'Ping failed'
+          }}
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
