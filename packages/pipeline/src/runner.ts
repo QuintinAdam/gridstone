@@ -59,6 +59,7 @@ export interface PermissionRequestContext {
   readonly summary: string;
   readonly input: Record<string, unknown>;
   readonly riskLevel: 'low' | 'medium' | 'high';
+  readonly signal?: AbortSignal;
 }
 
 export interface GuardrailOutcome {
@@ -298,6 +299,16 @@ function isValidatedPipeline(
   return 'definition' in input && 'levels' in input && 'ordered' in input;
 }
 
+function buildSanitizedEnv(overrides?: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...(overrides ?? {}) };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase().startsWith('GRIDSTONE_')) {
+      delete env[key];
+    }
+  }
+  return env;
+}
+
 function defaultCommandExecutor(
   argv: string[],
   cwd: string,
@@ -318,6 +329,7 @@ function defaultCommandExecutor(
   return new Promise((resolve) => {
     const child = spawn(executable, argv.slice(1), {
       cwd,
+      env: buildSanitizedEnv(),
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
       signal,
@@ -1065,14 +1077,46 @@ export class PipelineRunner {
                   }
                 } else if (event.type === 'permission_request') {
                   if (options.onPermissionRequest) {
-                    const decision = await options.onPermissionRequest({
-                      runId: options.runId,
-                      stageId: stage.id,
-                      requestId: event.requestId,
-                      toolName: event.toolName,
-                      summary: event.summary,
-                      input: event.input,
-                      riskLevel: event.riskLevel,
+                    const abortSignal = this.abortController.signal;
+                    const decision = await new Promise<PermissionDecision>((resolve, reject) => {
+                      let settled = false;
+                      const onAbort = () => {
+                        if (settled) return;
+                        settled = true;
+                        resolve({
+                          requestId: event.requestId,
+                          decision: 'deny',
+                          reason: this.cancelReason ?? 'cancelled',
+                        });
+                      };
+                      if (abortSignal.aborted) {
+                        onAbort();
+                        return;
+                      }
+                      abortSignal.addEventListener('abort', onAbort, { once: true });
+                      options.onPermissionRequest!({
+                        runId: options.runId,
+                        stageId: stage.id,
+                        requestId: event.requestId,
+                        toolName: event.toolName,
+                        summary: event.summary,
+                        input: event.input,
+                        riskLevel: event.riskLevel,
+                        signal: abortSignal,
+                      }).then(
+                        (res) => {
+                          if (settled) return;
+                          settled = true;
+                          abortSignal.removeEventListener('abort', onAbort);
+                          resolve(res);
+                        },
+                        (err) => {
+                          if (settled) return;
+                          settled = true;
+                          abortSignal.removeEventListener('abort', onAbort);
+                          reject(err);
+                        },
+                      );
                     });
                     await handle.respondToPermission(decision);
                   } else {

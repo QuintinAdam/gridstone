@@ -87,7 +87,7 @@ export class LocalOpenAiAdapter implements RuntimeAdapter {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     timer.unref?.();
     try {
-      const res = await fetch(modelsUrl, { signal: controller.signal });
+      const res = await fetch(modelsUrl, { redirect: 'error', signal: controller.signal });
       if (!res.ok) {
         return {
           runtimeId: this.id,
@@ -132,7 +132,7 @@ export class LocalOpenAiAdapter implements RuntimeAdapter {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     timer.unref?.();
     try {
-      const res = await fetch(url, { signal: controller.signal });
+      const res = await fetch(url, { redirect: 'error', signal: controller.signal });
       if (!res.ok) return [];
       const data = (await res.json()) as { data?: Array<{ id?: string }> };
       return (data.data ?? []).map((m) => m.id ?? '').filter(Boolean);
@@ -243,6 +243,7 @@ export class LocalOpenAiAdapter implements RuntimeAdapter {
             stream: true,
             stream_options: { include_usage: true },
           }),
+          redirect: 'error',
           signal: abortController.signal,
         });
 

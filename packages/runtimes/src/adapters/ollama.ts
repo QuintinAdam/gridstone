@@ -115,11 +115,37 @@ const OLLAMA_TOOLS = [
   },
 ] as const;
 
+const FORBIDDEN_GIT_SUBPATHS = new Set(['hooks', 'config', 'config.lock']);
+
+function isForbiddenGitSubpath(relativePath: string): boolean {
+  if (!relativePath) {
+    return false;
+  }
+  const parts = relativePath.split(path.sep).map((p) => p.toLowerCase());
+  if (parts[0] !== '.git') {
+    return false;
+  }
+  const second = parts[1];
+  if (!second) {
+    return false;
+  }
+  if (FORBIDDEN_GIT_SUBPATHS.has(second)) {
+    return true;
+  }
+  return second === 'info' && parts[2] === 'attributes';
+}
+
 function resolveContainedPath(
   worktreePath: string,
   relativeOrAbs: string,
   allowMissing = false,
 ): string {
+  if (worktreePath.includes('\0') || relativeOrAbs.includes('\0')) {
+    throw new Error('Path contains null byte.');
+  }
+  if (relativeOrAbs.length === 0) {
+    throw new Error('Path must not be empty.');
+  }
   const realRoot = fs.realpathSync(worktreePath);
   const normalizedRoot = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
   const candidate = path.resolve(realRoot, relativeOrAbs);
@@ -147,6 +173,10 @@ function resolveContainedPath(
 
   if (finalResolved !== realRoot && !finalResolved.startsWith(normalizedRoot)) {
     throw new Error(`Path "${relativeOrAbs}" escapes the assigned worktree.`);
+  }
+  const relative = path.relative(realRoot, finalResolved);
+  if (isForbiddenGitSubpath(relative)) {
+    throw new Error(`Access to protected git path is forbidden: ${relative}`);
   }
   return finalResolved;
 }
@@ -206,7 +236,10 @@ export class OllamaAdapter implements RuntimeAdapter {
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       timer.unref?.();
       try {
-        const versionRes = await fetch(versionUrl, { signal: controller.signal });
+        const versionRes = await fetch(versionUrl, {
+          redirect: 'error',
+          signal: controller.signal,
+        });
         if (!versionRes.ok) {
           return {
             runtimeId: this.id,
@@ -218,7 +251,10 @@ export class OllamaAdapter implements RuntimeAdapter {
           };
         }
         const versionData = (await versionRes.json()) as { version?: string };
-        const tagsRes = await fetch(tagsUrl, { signal: controller.signal });
+        const tagsRes = await fetch(tagsUrl, {
+          redirect: 'error',
+          signal: controller.signal,
+        });
         const tagsData = tagsRes.ok
           ? ((await tagsRes.json()) as { models?: Array<{ name?: string }> })
           : { models: [] };
@@ -259,7 +295,7 @@ export class OllamaAdapter implements RuntimeAdapter {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     timer.unref?.();
     try {
-      const res = await fetch(url, { signal: controller.signal });
+      const res = await fetch(url, { redirect: 'error', signal: controller.signal });
       if (!res.ok) return [];
       const data = (await res.json()) as { models?: Array<{ name?: string; model?: string }> };
       return (data.models ?? []).map((m) => m.name ?? m.model ?? '').filter(Boolean);
@@ -523,6 +559,7 @@ export class OllamaAdapter implements RuntimeAdapter {
               tools: OLLAMA_TOOLS,
               stream: true,
             }),
+            redirect: 'error',
             signal: abortController.signal,
           });
 

@@ -13,9 +13,11 @@ import { PipelineValidationError } from '@gridstone/pipeline';
 import type { SkillCardTheme } from '@gridstone/progression';
 import { IronmanViolationError, type RuntimeRegistry } from '@gridstone/runtimes';
 import { getRequestListener } from '@hono/node-server';
-import { Hono } from 'hono';
+import { getConnInfo } from '@hono/node-server/conninfo';
+import { type Context, Hono } from 'hono';
 import { z } from 'zod';
 import {
+  type AuthContext,
   AuthManager,
   buildSessionCookieHeader,
   removeDaemonLock,
@@ -40,8 +42,14 @@ export interface GridstoneServerOptions {
   manageLockFile?: boolean;
 }
 
+export type GridstoneAppEnv = {
+  Variables: {
+    auth: AuthContext;
+  };
+};
+
 export interface GridstoneServerInstance {
-  app: Hono;
+  app: Hono<GridstoneAppEnv>;
   auth: AuthManager;
   db: StateDb;
   orchestrator: GridstoneOrchestrator;
@@ -76,10 +84,27 @@ const IronmanModeSchema = z.enum(['none', 'standard', 'hardcore']);
 const WorktreeModeSchema = z.enum(['git-worktree', 'custom', 'branch-only']);
 const ApprovalModeSchema = z.enum(['plan', 'ask', 'accept_edits', 'yolo']);
 
-function getClientIp(req: Request): string {
-  // Never trust X-Forwarded-For on loopback daemon by default
-  const raw = req.headers.get('x-real-ip');
-  return raw?.trim() || '127.0.0.1';
+function getClientIp(c: Context): string {
+  // Never trust spoofable X-Real-IP / X-Forwarded-For headers.
+  try {
+    const info = getConnInfo(c);
+    const addr = info?.remote?.address?.trim();
+    if (addr) {
+      return addr;
+    }
+  } catch {
+    // Direct app.request() calls without a TCP socket fall back to a shared local bucket.
+  }
+  return 'socket-local';
+}
+
+function isMobileAdminBlocked(method: string, reqPath: string): boolean {
+  if (method === 'POST' && reqPath === '/api/pair/create') return true;
+  if (method === 'PATCH' && reqPath === '/api/settings') return true;
+  if (method === 'DELETE' && /^\/api\/devices\/[^/]+$/.test(reqPath)) return true;
+  if (method === 'DELETE' && /^\/api\/repos\/[^/]+$/.test(reqPath)) return true;
+  if (method === 'POST' && /^\/api\/repos\/[^/]+\/trust$/.test(reqPath)) return true;
+  return false;
 }
 
 function defaultStaticDir(): string | undefined {
@@ -130,7 +155,7 @@ export function createGridstoneServer(
   });
 
   const staticDir = options.staticDir ?? defaultStaticDir();
-  const app = new Hono();
+  const app = new Hono<GridstoneAppEnv>();
 
   // ---------------------------------------------------------------------------
   // Global Security Headers & Host/Origin Protection
@@ -179,6 +204,9 @@ export function createGridstoneServer(
         },
         400,
       );
+    }
+    if (err instanceof SyntaxError) {
+      return c.json({ error: 'Malformed JSON request body', code: 'INVALID_JSON' }, 400);
     }
     if (err instanceof z.ZodError) {
       return c.json(
@@ -229,7 +257,7 @@ export function createGridstoneServer(
         deviceName: z.string().min(1).max(80).default('Mobile Device'),
       })
       .parse(await c.req.json());
-    const clientIp = getClientIp(c.req.raw);
+    const clientIp = getClientIp(c);
     const result = auth.exchangePairingCode({
       code: body.code,
       deviceName: body.deviceName,
@@ -256,11 +284,30 @@ export function createGridstoneServer(
     const authCtx = auth.authenticateRequest({
       cookieHeader: c.req.header('cookie'),
       authorizationHeader: c.req.header('authorization'),
-      clientIp: getClientIp(c.req.raw),
+      clientIp: getClientIp(c),
     });
     if (!authCtx) {
       return c.json({ error: 'Authentication required', code: 'UNAUTHORIZED' }, 401);
     }
+    c.set('auth', authCtx);
+
+    const method = c.req.method.toUpperCase();
+    if (authCtx.scope === 'readonly' && method !== 'GET' && method !== 'HEAD') {
+      return c.json(
+        { error: 'Read-only token cannot perform mutating requests', code: 'FORBIDDEN_SCOPE' },
+        403,
+      );
+    }
+    if (authCtx.scope === 'mobile' && isMobileAdminBlocked(method, c.req.path)) {
+      return c.json(
+        {
+          error: 'Mobile token is not permitted to perform admin actions',
+          code: 'FORBIDDEN_SCOPE',
+        },
+        403,
+      );
+    }
+
     await next();
   });
 
@@ -299,11 +346,7 @@ export function createGridstoneServer(
   });
 
   app.post('/api/ws-ticket', (c) => {
-    const authCtx = auth.authenticateRequest({
-      cookieHeader: c.req.header('cookie'),
-      authorizationHeader: c.req.header('authorization'),
-      clientIp: getClientIp(c.req.raw),
-    });
+    const authCtx = c.get('auth');
     if (!authCtx) {
       return c.json({ error: 'Authentication required', code: 'UNAUTHORIZED' }, 401);
     }

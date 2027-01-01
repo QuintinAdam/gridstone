@@ -1,7 +1,9 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import type { WsServerMessage } from '@gridstone/core';
+import type { NormalizedAgentEvent, RuntimeAdapter, WsServerMessage } from '@gridstone/core';
+import { createDefaultRegistry } from '@gridstone/runtimes';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import {
@@ -615,5 +617,334 @@ describe('@gridstone/server integration', () => {
     const costs = (await costsRes.json()) as { entryCount: number; daily: unknown[] };
     expect(costs.entryCount).toBeGreaterThan(0);
     expect(Array.isArray(costs.daily)).toBe(true);
+  });
+
+  it('enforces pairing device scopes (readonly and mobile) on API routes', async () => {
+    const cookie = await loginCookie();
+
+    // Readonly device
+    const roPair = (await (
+      await fetch(`${baseUrl}/api/pair/create`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope: 'readonly' }),
+      })
+    ).json()) as { code: string };
+    const roEx = (await (
+      await fetch(`${baseUrl}/api/pair/exchange`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: roPair.code, deviceName: 'Observer' }),
+      })
+    ).json()) as { token: string };
+
+    expect(
+      (await fetch(`${baseUrl}/api/repos`, { headers: { Authorization: `Bearer ${roEx.token}` } }))
+        .status,
+    ).toBe(200);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/settings`, {
+          method: 'PATCH',
+          headers: { Authorization: `Bearer ${roEx.token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ stealthMode: true }),
+        })
+      ).status,
+    ).toBe(403);
+
+    // Mobile device blocked from admin routes
+    const mobPair = (await (
+      await fetch(`${baseUrl}/api/pair/create`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope: 'mobile' }),
+      })
+    ).json()) as { code: string };
+    const mobEx = (await (
+      await fetch(`${baseUrl}/api/pair/exchange`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: mobPair.code, deviceName: 'Phone' }),
+      })
+    ).json()) as { token: string };
+
+    const mobHeaders = {
+      Authorization: `Bearer ${mobEx.token}`,
+      'Content-Type': 'application/json',
+    };
+    expect((await fetch(`${baseUrl}/api/repos`, { headers: mobHeaders })).status).toBe(200);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/settings`, {
+          method: 'PATCH',
+          headers: mobHeaders,
+          body: JSON.stringify({ stealthMode: true }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/pair/create`, {
+          method: 'POST',
+          headers: mobHeaders,
+          body: JSON.stringify({}),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/devices/some-id`, {
+          method: 'DELETE',
+          headers: mobHeaders,
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/repos/some-id/trust`, {
+          method: 'POST',
+          headers: mobHeaders,
+          body: JSON.stringify({}),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await fetch(`${baseUrl}/api/repos/some-id`, {
+          method: 'DELETE',
+          headers: mobHeaders,
+        })
+      ).status,
+    ).toBe(403);
+  });
+
+  it('prevents X-Real-IP spoofing from bypassing pairing rate limits', async () => {
+    for (let i = 0; i < 5; i++) {
+      const r = await fetch(`${baseUrl}/api/pair/exchange`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Real-IP': `10.0.0.${i + 1}`,
+        },
+        body: JSON.stringify({ code: `spoof-bad-${i}`, deviceName: 'Attacker' }),
+      });
+      expect(r.status).toBe(401);
+    }
+    const blocked = await fetch(`${baseUrl}/api/pair/exchange`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Real-IP': '10.0.0.99',
+      },
+      body: JSON.stringify({ code: 'spoof-bad-6', deviceName: 'Attacker' }),
+    });
+    expect(blocked.status).toBe(429);
+  });
+
+  it('validates exact host:port on Host header and returns 400 on malformed JSON', async () => {
+    const cookie = await loginCookie();
+
+    const sendRawHost = (hostHeader: string): Promise<number> =>
+      new Promise((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: server.port,
+            path: '/api/health',
+            method: 'GET',
+            headers: { Host: hostHeader },
+          },
+          (res) => {
+            res.resume();
+            res.on('end', () => resolve(res.statusCode ?? 0));
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      });
+
+    expect(await sendRawHost(`127.0.0.1:${server.port}`)).toBe(200);
+    expect(await sendRawHost(`localhost:${server.port}`)).toBe(200);
+    expect(await sendRawHost('localhost:9999')).toBe(403);
+    expect(await sendRawHost('127.0.0.1:9999')).toBe(403);
+
+    const badJson = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PATCH',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: '{not-valid-json',
+    });
+    expect(badJson.status).toBe(400);
+  });
+
+  it('prevents downgrading global Ironman Mode via run launch payload', async () => {
+    const cookie = await loginCookie();
+    const repoDir = createTempDir('gs-ironman-global-');
+
+    try {
+      const addRes = await fetch(`${baseUrl}/api/repos`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: repoDir, name: 'iron-repo' }),
+      });
+      const { repo } = (await addRes.json()) as { repo: { id: string } };
+
+      const settingsRes = await fetch(`${baseUrl}/api/settings`, {
+        method: 'PATCH',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ironmanMode: 'hardcore' }),
+      });
+      expect(settingsRes.status).toBe(200);
+
+      // Trying to pass ironmanMode: 'none' with cloud runtime must still be blocked (403)
+      const cloudBlocked = await fetch(`${baseUrl}/api/runs`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          repoId: repo.id,
+          runtime: 'claude',
+          ironmanMode: 'none',
+          prompt: 'Attempt bypass',
+        }),
+      });
+      expect(cloudBlocked.status).toBe(403);
+
+      // Mock run launched with ironmanMode: 'none' is upgraded to 'hardcore'
+      const mockRunRes = await fetch(`${baseUrl}/api/runs`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          repoId: repo.id,
+          runtime: 'mock',
+          ironmanMode: 'none',
+          prompt: 'Upgrade to hardcore',
+        }),
+      });
+      expect(mockRunRes.status).toBe(201);
+      const { run } = (await mockRunRes.json()) as { run: { id: string; ironmanMode: string } };
+      expect(run.ironmanMode).toBe('hardcore');
+      await server.orchestrator.cancelRun(run.id);
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('cancels a run waiting on pending tool_exec permission without hanging', async () => {
+    const customHome = createTempDir('gs-tool-cancel-');
+    const repoDir = createTempDir('gs-tool-cancel-repo-');
+    const registry = createDefaultRegistry();
+    let deniedDecision: string | undefined;
+
+    const toolWaitAdapter: RuntimeAdapter = {
+      id: 'mock',
+      capabilities: {
+        id: 'mock',
+        displayName: 'Mock Tool Wait',
+        isLocalOnly: true,
+        supportsIronmanMode: true,
+        supportsStreamingDeltas: true,
+        supportsThinkingStream: false,
+        supportsSessionResume: false,
+        supportsNativeFork: false,
+        supportsInteractivePermissions: true,
+        permissionTransport: 'in_process',
+        supportsMidTurnSteering: false,
+        supportsNativeCostUsd: true,
+        supportsNativeWorktree: false,
+      },
+      checkAuth: async () => ({
+        runtimeId: 'mock',
+        state: 'authenticated',
+        warnings: [],
+        checkedAt: new Date().toISOString(),
+      }),
+      healthPing: async () => ({
+        runtimeId: 'mock',
+        mode: 'control_plane',
+        ok: true,
+        latencyMs: 1,
+        warnings: [],
+        checkedAt: new Date().toISOString(),
+      }),
+      listModels: async () => ['mock-tool'],
+      startTurn: async (req) => {
+        const events: NormalizedAgentEvent[] = [
+          {
+            type: 'permission_request',
+            timestamp: new Date().toISOString(),
+            requestId: 'tool-req-1',
+            toolName: 'bash',
+            summary: 'Run risky command',
+            input: { command: 'echo hi' },
+            riskLevel: 'high',
+          },
+          {
+            type: 'turn_complete',
+            timestamp: new Date().toISOString(),
+            stopReason: 'cancelled',
+            durationMs: 1,
+          },
+        ];
+        return {
+          turnId: req.turnId,
+          events: (async function* () {
+            for (const ev of events) yield ev;
+          })(),
+          respondToPermission: async (d) => {
+            deniedDecision = d.decision;
+          },
+          cancel: async () => {},
+        };
+      },
+    };
+    registry.register(toolWaitAdapter);
+
+    const srv = createGridstoneServer({
+      homeDir: customHome,
+      host: '127.0.0.1',
+      port: 0,
+      runtimeRegistry: registry,
+      manageLockFile: false,
+    });
+    await srv.start();
+
+    try {
+      const repo = srv.orchestrator.addRepo({ path: repoDir, name: 'tool-cancel-repo' });
+      srv.orchestrator.savePreset({
+        id: 'single-agent-tool-cancel',
+        definition: {
+          version: 1,
+          id: 'single-agent-tool-cancel',
+          name: 'Single Agent',
+          stages: [{ id: 'work', label: 'Work', kind: 'agent' }],
+        },
+      });
+      const run = await srv.orchestrator.launchRun({
+        repoId: repo.id,
+        presetId: 'single-agent-tool-cancel',
+        runtime: 'mock',
+        prompt: 'Trigger tool permission',
+      });
+
+      const perm = await waitFor(
+        () => srv.orchestrator.listPermissions('pending', run.id)[0] ?? false,
+      );
+      expect(perm.category).toBe('tool_exec');
+
+      const ok = await srv.orchestrator.cancelRun(run.id, 'aborted test');
+      expect(ok).toBe(true);
+
+      const finalRun = await waitFor(() => {
+        const detail = srv.orchestrator.getRunDetail(run.id);
+        return detail?.run.status === 'cancelled' ? detail.run : false;
+      });
+      expect(finalRun.status).toBe('cancelled');
+      expect(deniedDecision).toBe('deny');
+      const updatedPerm = srv.db.getPermission(perm.id);
+      expect(updatedPerm?.status).toBe('expired');
+    } finally {
+      await srv.stop();
+      fs.rmSync(customHome, { recursive: true, force: true });
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
   });
 });

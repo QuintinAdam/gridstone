@@ -99,7 +99,7 @@ describe('ClaudeAdapter end-to-end fixture', () => {
     const auth = await adapter.checkAuth({ redact: true });
     expect(auth.state).toBe('authenticated');
     expect(auth.version).toBe('2.1.10');
-    expect(auth.accountLabel).toBe('a***@example.com');
+    expect(auth.accountLabel).toBe('[redacted]');
 
     const handle = await adapter.startTurn(baseReq());
     const events: NormalizedAgentEvent[] = [];
@@ -152,7 +152,7 @@ describe('OmpAdapter end-to-end fixture', () => {
     const adapter = new OmpAdapter({ binaryPath: fixture('mock-omp.mjs') });
     const auth = await adapter.checkAuth({ redact: true });
     expect(auth.state).toBe('authenticated');
-    expect(auth.accountLabel).toBe('b***@example.com');
+    expect(auth.accountLabel).toBe('[redacted]');
 
     const handle = await adapter.startTurn(baseReq({ approvalMode: 'accept_edits' }));
     const events: NormalizedAgentEvent[] = [];
@@ -183,7 +183,7 @@ describe('PiAdapter end-to-end fixture', () => {
 
     const auth = await adapter.checkAuth({ redact: true });
     expect(auth.state).toBe('authenticated');
-    expect(auth.accountLabel).toBe('d***@example.com');
+    expect(auth.accountLabel).toBe('[redacted]');
 
     const handle = await adapter.startTurn(
       baseReq({
@@ -265,7 +265,7 @@ describe('CodexAdapter and AgyAdapter end-to-end fixtures', () => {
     const adapter = new CodexAdapter({ binaryPath: fixture('mock-codex.mjs') });
     const auth = await adapter.checkAuth({ redact: true });
     expect(auth.state).toBe('authenticated');
-    expect(auth.accountLabel).toBe('u***@example.com');
+    expect(auth.accountLabel).toBe('[redacted]');
 
     const handle = await adapter.startTurn(baseReq({ approvalMode: 'accept_edits' }));
     const events: NormalizedAgentEvent[] = [];
@@ -286,7 +286,7 @@ describe('CodexAdapter and AgyAdapter end-to-end fixtures', () => {
     const adapter = new AgyAdapter({ binaryPath: fixture('mock-agy.mjs') });
     const auth = await adapter.checkAuth({ redact: true });
     expect(auth.state).toBe('authenticated');
-    expect(auth.accountLabel).toBe('e***@example.com');
+    expect(auth.accountLabel).toBe('[redacted]');
 
     const models = await adapter.listModels();
     expect(models).toEqual(['agy-pro', 'agy-flash']);

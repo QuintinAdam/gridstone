@@ -100,6 +100,16 @@ function isContainedWithin(childPath: string, parentPath: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+function buildSanitizedEnv(overrides?: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...(overrides ?? {}) };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase().startsWith('GRIDSTONE_')) {
+      delete env[key];
+    }
+  }
+  return env;
+}
+
 function runGit(
   argv: string[],
   cwd: string,
@@ -110,7 +120,7 @@ function runGit(
       cwd,
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: envOverrides ? { ...process.env, ...envOverrides } : process.env,
+      env: buildSanitizedEnv(envOverrides),
     });
 
     const stdoutChunks: Buffer[] = [];

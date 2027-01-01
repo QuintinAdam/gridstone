@@ -14,6 +14,11 @@ ICON_MASTER_PNG="$ROOT/assets/app-icon-1024.png"
 APP_VERSION="${GRIDSTONE_VERSION:-0.1.0}"
 SKIP_BUILD=0
 
+if [[ ! "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]; then
+  echo "error: invalid GRIDSTONE_VERSION '$APP_VERSION' (expected semver like 0.1.0 or 0.1.0-beta.1)" >&2
+  exit 1
+fi
+
 if [[ "${1:-}" == "--skip-build" ]]; then
   SKIP_BUILD=1
 fi

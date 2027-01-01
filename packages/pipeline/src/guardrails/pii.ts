@@ -131,8 +131,17 @@ export function stripPngMetadata(buffer: Buffer): BinaryScrubResult {
   };
 }
 
+const STRIPPABLE_JPEG_MARKERS: ReadonlyMap<number, string> = new Map([
+  [0xe1, 'APP1'],
+  [0xe2, 'APP2'],
+  [0xec, 'APP12'],
+  [0xed, 'APP13'],
+  [0xfe, 'COM'],
+]);
+
 /**
- * Pure-JS JPEG metadata scrubber. Strips APP1 (EXIF/XMP) and COM (comment) segments
+ * Pure-JS JPEG metadata scrubber. Strips APP1 (EXIF/XMP), APP2 (ICC/MPF),
+ * APP12 (Ducky/PictureInfo), APP13 (IPTC/Photoshop), and COM (comment) segments
  * while preserving image headers and entropy-coded scan data byte-for-byte.
  */
 export function stripJpegMetadata(buffer: Buffer): BinaryScrubResult {
@@ -191,8 +200,9 @@ export function stripJpegMetadata(buffer: Buffer): BinaryScrubResult {
       throw new Error(`Truncated JPEG segment payload at offset ${offset}`);
     }
 
-    if (marker === 0xe1 || marker === 0xfe) {
-      strippedChunks.push(marker === 0xe1 ? 'APP1' : 'COM');
+    const strippedLabel = STRIPPABLE_JPEG_MARKERS.get(marker);
+    if (strippedLabel) {
+      strippedChunks.push(strippedLabel);
       const payload = buffer.subarray(offset + 2, segEnd);
       const printable = payload
         .toString('latin1')
@@ -215,6 +225,16 @@ export function stripJpegMetadata(buffer: Buffer): BinaryScrubResult {
   };
 }
 
+function buildSanitizedEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase().startsWith('GRIDSTONE_')) {
+      delete env[key];
+    }
+  }
+  return env;
+}
+
 function runCommandNoShell(
   binary: string,
   argv: string[],
@@ -222,6 +242,7 @@ function runCommandNoShell(
 ): Promise<{ exitCode: number; stdout: string; stderr: string; notFound?: boolean }> {
   return new Promise((resolve) => {
     const child = spawn(binary, argv, {
+      env: buildSanitizedEnv(),
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
     });

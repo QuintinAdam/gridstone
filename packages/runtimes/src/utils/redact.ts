@@ -126,7 +126,7 @@ export function redactObject<T>(value: T, env: NodeJS.ProcessEnv | undefined = p
 }
 
 export function maskEmail(email: string): string {
-  return email.replace(EMAIL_PATTERN, '$1***@$2');
+  return email.replace(EMAIL_PATTERN, '[redacted]');
 }
 
 export function stripOrgIdentifiers(text: string): string {

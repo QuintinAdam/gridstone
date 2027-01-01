@@ -9,6 +9,7 @@ import {
   StderrCollector,
   assertIronmanAllowed,
   assertLoopbackUrl,
+  buildChildEnv,
   cancelProcessGroup,
   estimateUsage,
   getAugmentedPath,
@@ -72,9 +73,9 @@ describe('redact utilities', () => {
     expect(out.nested.note).toBe(`hello ${REDACTED_MARKER}`);
   });
 
-  it('masks emails and strips UUIDs/org IDs when diagnostic redaction is enabled', () => {
-    expect(maskEmail('user@example.com')).toBe('u***@example.com');
-    expect(maskEmail('a@domain.org')).toBe('a***@domain.org');
+  it('fully redacts emails and strips UUIDs/org IDs when diagnostic redaction is enabled', () => {
+    expect(maskEmail('user@example.com')).toBe('[redacted]');
+    expect(maskEmail('a@domain.org')).toBe('[redacted]');
     const stripped = stripOrgIdentifiers(
       'org=org_AbCdEf123456 id=123e4567-e89b-12d3-a456-426614174000',
     );
@@ -84,7 +85,24 @@ describe('redact utilities', () => {
         'alice@example.com org_abcdef123456 123e4567-e89b-12d3-a456-426614174000',
         true,
       ),
-    ).toBe('a***@example.com [ORG] [UUID]');
+    ).toBe('[redacted] [ORG] [UUID]');
+  });
+
+  it('unconditionally strips GRIDSTONE_* env vars from child env', () => {
+    const clean = buildChildEnv({
+      env: {
+        PATH: '/usr/bin',
+        GRIDSTONE_HOME: '/tmp/secret-home',
+        GRIDSTONE_TOKEN: 'secret-token',
+        gridstone_custom: 'lower',
+        KEEP_ME: 'ok',
+      },
+      ironmanMode: false,
+    });
+    expect(clean.GRIDSTONE_HOME).toBeUndefined();
+    expect(clean.GRIDSTONE_TOKEN).toBeUndefined();
+    expect(clean.gridstone_custom).toBeUndefined();
+    expect(clean.KEEP_ME).toBe('ok');
   });
 });
 

@@ -45,6 +45,13 @@ export async function runPairCommand(
       },
       body: JSON.stringify({ token: lock.token }),
     });
+    if (!authRes.ok) {
+      const body = await authRes.text().catch(() => '');
+      io.stderr(
+        `error: daemon authentication failed (HTTP ${authRes.status})${body ? `: ${body}` : ''}\n`,
+      );
+      return 1;
+    }
     cookie = extractSessionCookie(authRes);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -68,8 +75,7 @@ export async function runPairCommand(
       method: 'POST',
       headers,
       body: JSON.stringify({
-        tailscale: useTailscale,
-        host: publicHost ?? undefined,
+        ip: publicHost ?? undefined,
       }),
     });
   } catch (err) {

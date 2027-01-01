@@ -373,4 +373,59 @@ describe('PipelineRunner', () => {
       true,
     );
   });
+
+  it('cancels cleanly when blocked on a pending permission_request', async () => {
+    const repo = makeTempRepo();
+    tempDirs.push(repo);
+
+    let permissionSignal: AbortSignal | undefined;
+    const adapter = createStubAdapter('mock', () => ({
+      events: emitEvents([
+        {
+          type: 'permission_request',
+          timestamp: new Date().toISOString(),
+          requestId: 'req-hang',
+          toolName: 'bash',
+          summary: 'Run shell command',
+          input: { command: 'ls' },
+          riskLevel: 'high',
+        },
+        {
+          type: 'turn_complete',
+          timestamp: new Date().toISOString(),
+          stopReason: 'cancelled',
+          durationMs: 1,
+        },
+      ]),
+    }));
+
+    const pipeline: PipelineDefinition = {
+      version: 1,
+      id: 'cancel-perm-test',
+      name: 'Cancel Perm Test',
+      stages: [{ id: 'work', label: 'Work', kind: 'agent' }],
+    };
+
+    const runner = new PipelineRunner();
+    const runPromise = runner.run({
+      pipeline,
+      runId: 'run-cancel-perm',
+      worktreePath: repo,
+      prompt: 'Wait on permission',
+      runtimeDefault: 'mock',
+      resolveAdapter: () => adapter,
+      onPermissionRequest: async (ctx) => {
+        permissionSignal = ctx.signal;
+        // Intentionally never resolve to confirm runner abort race unblocks cleanly.
+        return new Promise(() => {});
+      },
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(permissionSignal).toBeDefined();
+    await runner.cancel('user cancelled');
+    const result = await runPromise;
+    expect(permissionSignal?.aborted).toBe(true);
+    expect(result.status).toBe('cancelled');
+  });
 });

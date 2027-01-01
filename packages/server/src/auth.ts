@@ -194,16 +194,6 @@ function normalizeHostHeader(hostHeader: string): string {
   return hostHeader.trim().toLowerCase();
 }
 
-function extractHostnameFromHost(hostValue: string): string {
-  const lower = hostValue.trim().toLowerCase();
-  if (lower.startsWith('[')) {
-    const closeIdx = lower.indexOf(']');
-    if (closeIdx > 0) return lower.slice(0, closeIdx + 1);
-  }
-  const colonIdx = lower.lastIndexOf(':');
-  return colonIdx > 0 ? lower.slice(0, colonIdx) : lower;
-}
-
 export interface AllowedAddressConfig {
   host: string;
   port: number;
@@ -219,13 +209,24 @@ export function buildAllowedHosts(config: AllowedAddressConfig): Set<string> {
   const addHost = (h: string) => {
     const norm = h.trim().toLowerCase();
     if (!norm) return;
-    hosts.add(norm);
-    if (port > 0 && !norm.includes(':')) {
-      hosts.add(`${norm}:${port}`);
-    }
-    if (norm === '::1' && port > 0) {
-      hosts.add(`[::1]:${port}`);
-      hosts.add('[::1]');
+    const isBareIpv6 = norm === '::1';
+    const hasExplicitPort = norm.startsWith('[') ? /\]:\d+$/.test(norm) : /:\d+$/.test(norm);
+
+    if (port > 0) {
+      if (hasExplicitPort) {
+        hosts.add(norm);
+      } else if (isBareIpv6) {
+        hosts.add(`[::1]:${port}`);
+      } else if (norm.startsWith('[') && norm.endsWith(']')) {
+        hosts.add(`${norm}:${port}`);
+      } else {
+        hosts.add(`${norm}:${port}`);
+      }
+    } else {
+      hosts.add(norm);
+      if (isBareIpv6) {
+        hosts.add('[::1]');
+      }
     }
   };
 
@@ -249,11 +250,7 @@ export function isHostAllowed(
     return false;
   }
   const normalized = normalizeHostHeader(hostHeader);
-  if (allowedHosts.has(normalized)) {
-    return true;
-  }
-  const hostname = extractHostnameFromHost(normalized);
-  return allowedHosts.has(hostname);
+  return allowedHosts.has(normalized);
 }
 
 export function isOriginAllowed(
@@ -292,6 +289,7 @@ export class AuthManager {
   private readonly wsTickets = new Map<string, PendingWsTicket>();
   private readonly pairingFailures = new Map<string, number[]>();
   private readonly allowedHosts: Set<string>;
+  private readonly extraHosts: string[];
   private readonly extraOrigins: string[];
   private host: string;
   private port: number;
@@ -309,11 +307,12 @@ export class AuthManager {
     this.localTokenHash = hashToken(this.localToken);
     this.host = options.host ?? '127.0.0.1';
     this.port = options.port ?? 4370;
+    this.extraHosts = [...(options.extraHosts ?? [])];
     this.extraOrigins = [...(options.extraOrigins ?? [])];
     this.allowedHosts = buildAllowedHosts({
       host: this.host,
       port: this.port,
-      extraHosts: options.extraHosts,
+      extraHosts: this.extraHosts,
       extraOrigins: this.extraOrigins,
     });
   }
@@ -324,6 +323,7 @@ export class AuthManager {
     const updated = buildAllowedHosts({
       host,
       port,
+      extraHosts: this.extraHosts,
       extraOrigins: this.extraOrigins,
     });
     this.allowedHosts.clear();

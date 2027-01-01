@@ -722,12 +722,12 @@ const ironmanBadgeLabel = computed(() => {
       >
         <!-- Left: Active View Title -->
         <div class="flex items-center gap-2.5 min-w-0">
-          <h1
+          <span
             class="text-[14px] font-semibold tracking-tight truncate"
             style="font-family: var(--gs-font-display); color: var(--gs-text-primary);"
           >
             {{ activeViewTitle }}
-          </h1>
+          </span>
           <span
             v-if="store.pendingCount > 0"
             class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold tabular-nums shrink-0"

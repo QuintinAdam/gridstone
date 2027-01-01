@@ -153,7 +153,7 @@ function formatDetailArgv(detail: Record<string, unknown>): string | null {
           style="background: var(--gs-accent-primary); color: #0D0F12;"
           @click="submit(perm.id, 'allow_once')"
         >
-          Approve Once
+          {{ perm.category === 'plan_approval' ? 'Approve Plan' : 'Approve Once' }}
         </button>
       </div>
     </div>

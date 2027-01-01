@@ -26,12 +26,14 @@ const filteredLines = computed<LogLineEntry[]>(() => {
   const q = search.value.trim().toLowerCase();
   const stageKey = props.stageKeyFilter;
   const lvl = levelFilter.value;
+  const hideXp = store.stealthMode;
 
-  if (!q && !stageKey && lvl === 'all') {
+  if (!q && !stageKey && lvl === 'all' && !hideXp) {
     return raw as LogLineEntry[];
   }
 
   return raw.filter((line) => {
+    if (hideXp && line.kind === 'xp') return false;
     if (stageKey && line.stageKey !== stageKey) return false;
     if (lvl !== 'all' && line.level !== lvl) return false;
     if (q && !line.text.toLowerCase().includes(q)) return false;

@@ -53,12 +53,15 @@ function makeSyntheticJpeg(): { buf: Buffer; scanData: Buffer } {
   const soi = Buffer.from([0xff, 0xd8]);
   const app0 = makeJpegSegment(0xe0, Buffer.from('JFIF\0\x01\x01\0\0\x01\0\x01\0\0', 'latin1'));
   const app1 = makeJpegSegment(0xe1, Buffer.from('Exif\0\0owner=dev@example.com', 'latin1'));
+  const app2 = makeJpegSegment(0xe2, Buffer.from('ICC_PROFILE\0secret-icc', 'latin1'));
+  const app12 = makeJpegSegment(0xec, Buffer.from('Ducky\0picture-info', 'latin1'));
+  const app13 = makeJpegSegment(0xed, Buffer.from('Photoshop 3.0\0iptc-author', 'latin1'));
   const com = makeJpegSegment(0xfe, Buffer.from('captured from /Users/alice/app', 'latin1'));
   const scanData = Buffer.from([
     0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0xaa, 0xbb, 0xff, 0xd9,
   ]);
   return {
-    buf: Buffer.concat([soi, app0, app1, com, scanData]),
+    buf: Buffer.concat([soi, app0, app1, app2, app12, app13, com, scanData]),
     scanData,
   };
 }
@@ -180,11 +183,14 @@ describe('PII metadata scrubber and regex scanner', () => {
     expect(scrubbed.extractedMetadataText.length).toBe(4);
   });
 
-  it('strips JPEG APP1 and COM segments while preserving SOS scan data byte-for-byte', () => {
+  it('strips JPEG APP1, APP2, APP12, APP13, and COM segments while preserving SOS scan data byte-for-byte', () => {
     const { buf, scanData } = makeSyntheticJpeg();
     const scrubbed = stripJpegMetadata(buf);
-    expect(scrubbed.strippedChunks).toEqual(['APP1', 'COM']);
+    expect(scrubbed.strippedChunks).toEqual(['APP1', 'APP2', 'APP12', 'APP13', 'COM']);
     expect(scrubbed.buffer.includes(Buffer.from('owner=dev@example.com'))).toBe(false);
+    expect(scrubbed.buffer.includes(Buffer.from('secret-icc'))).toBe(false);
+    expect(scrubbed.buffer.includes(Buffer.from('picture-info'))).toBe(false);
+    expect(scrubbed.buffer.includes(Buffer.from('iptc-author'))).toBe(false);
     expect(scrubbed.buffer.includes(Buffer.from('/Users/alice'))).toBe(false);
     expect(
       scrubbed.buffer.subarray(scrubbed.buffer.length - scanData.length).equals(scanData),

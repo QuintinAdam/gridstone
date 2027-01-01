@@ -42,6 +42,36 @@ const launchIronman = ref<IronmanMode>('none');
 const launching = ref(false);
 const launchError = ref<string | null>(null);
 
+const IRONMAN_RANK: Record<IronmanMode, number> = {
+  none: 0,
+  standard: 1,
+  hardcore: 2,
+};
+
+function strictestIronmanMode(...modes: Array<IronmanMode | undefined>): IronmanMode {
+  let best: IronmanMode = 'none';
+  for (const mode of modes) {
+    if (mode && IRONMAN_RANK[mode] > IRONMAN_RANK[best]) {
+      best = mode;
+    }
+  }
+  return best;
+}
+
+const globalIronmanActive = computed(() => store.settings.ironmanMode !== 'none');
+
+const effectiveLaunchIronman = computed<IronmanMode>(() =>
+  strictestIronmanMode(store.settings.ironmanMode, launchIronman.value),
+);
+
+watch(
+  () => store.settings.ironmanMode,
+  (globalMode) => {
+    launchIronman.value = strictestIronmanMode(globalMode, launchIronman.value);
+  },
+  { immediate: true },
+);
+
 watch(
   () => props.selectedRepoId,
   (val) => {
@@ -64,7 +94,7 @@ watch(launchBankPresetId, (bpId) => {
   launchPresetId.value = bp.pipelinePresetId;
   launchRuntime.value = bp.runtime;
   launchModel.value = bp.model ?? '';
-  launchIronman.value = bp.ironmanMode;
+  launchIronman.value = strictestIronmanMode(store.settings.ironmanMode, bp.ironmanMode);
 });
 
 function tr(key: string, fallback: string): string {
@@ -91,7 +121,7 @@ async function handleLaunch(): Promise<void> {
       bankPresetId: launchBankPresetId.value || undefined,
       runtime: launchRuntime.value,
       model: launchModel.value.trim() || undefined,
-      ironmanMode: launchIronman.value,
+      ironmanMode: effectiveLaunchIronman.value,
       prompt: launchPrompt.value.trim(),
     });
     launchPrompt.value = '';
@@ -120,6 +150,7 @@ function statusStyle(status: string): string {
 }
 
 function toggleIronman(): void {
+  if (globalIronmanActive.value) return;
   launchIronman.value = launchIronman.value === 'none' ? 'standard' : 'none';
 }
 </script>
@@ -271,16 +302,18 @@ function toggleIronman(): void {
 
         <button
           type="button"
-          class="px-2.5 py-2 rounded-[6px] border text-[11.5px] font-medium cursor-pointer whitespace-nowrap"
-          :aria-pressed="launchIronman !== 'none'"
+          :disabled="globalIronmanActive"
+          class="px-2.5 py-2 rounded-[6px] border text-[11.5px] font-medium whitespace-nowrap disabled:opacity-70 disabled:cursor-not-allowed cursor-pointer"
+          :aria-pressed="effectiveLaunchIronman !== 'none'"
+          :title="globalIronmanActive ? 'Locked ON by global Ironman Mode setting' : undefined"
           :style="
-            launchIronman !== 'none'
+            effectiveLaunchIronman !== 'none'
               ? 'background: var(--gs-accent-tint); border-color: var(--gs-accent-primary); color: var(--gs-accent-primary);'
               : 'border-color: var(--gs-border-default); color: var(--gs-text-secondary);'
           "
           @click="toggleIronman"
         >
-          {{ t('mode.ironman.short', store.stealthMode) }}: {{ launchIronman !== 'none' ? 'ON' : 'OFF' }}
+          {{ t('mode.ironman.short', store.stealthMode) }}: {{ effectiveLaunchIronman !== 'none' ? 'ON' : 'OFF' }}
         </button>
 
         <button

@@ -40,6 +40,9 @@ function cloneGitUrl(url: string, homeDir: string, explicitName?: string): strin
   const repoName = explicitName
     ? explicitName.replace(/[^A-Za-z0-9._-]/g, '-')
     : repoNameFromUrl(url);
+  if (!repoName || repoName === '.' || repoName === '..' || repoName.startsWith('-')) {
+    throw new Error(`Invalid clone folder name: "${explicitName ?? repoName}"`);
+  }
   const clonesRoot = path.join(homeDir, 'repos');
   fs.mkdirSync(clonesRoot, { recursive: true, mode: 0o700 });
   const destination = path.join(clonesRoot, repoName);

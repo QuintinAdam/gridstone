@@ -104,7 +104,7 @@ describe('renderSkillCardSvg()', () => {
   it('renders valid 520x220 self-contained SVGs for dark, light, and stealth variants', () => {
     for (const theme of ['dark', 'light', 'stealth'] as const) {
       const svg = renderSkillCardSvg({
-        handle: 'quintin',
+        handle: 'alex',
         skills: sampleSkills,
         collectionUnlocked: 12,
         ironmanMode: theme === 'stealth' ? 'hardcore' : 'standard',

@@ -35,6 +35,11 @@ export function buildChildEnv(options?: {
       baseEnv[key] = val;
     }
   }
+  for (const key of Object.keys(baseEnv)) {
+    if (key.toUpperCase().startsWith('GRIDSTONE_')) {
+      delete baseEnv[key];
+    }
+  }
   return options?.ironmanMode ? sanitizeIronmanEnv(baseEnv) : baseEnv;
 }
 

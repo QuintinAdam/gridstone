@@ -82,6 +82,7 @@ interface PendingPermissionWaiter {
   permissionId: string;
   runId: string;
   kind: 'gate' | 'tool';
+  cleanup?: () => void;
   resolveGate?: (decision: GateDecision) => void;
   resolveTool?: (decision: {
     requestId: string;
@@ -143,6 +144,22 @@ function isGitRepoDir(dirPath: string): boolean {
   } catch {
     return false;
   }
+}
+
+const IRONMAN_RANK: Record<IronmanMode, number> = {
+  none: 0,
+  standard: 1,
+  hardcore: 2,
+};
+
+function strictestIronmanMode(...modes: Array<IronmanMode | undefined>): IronmanMode {
+  let best: IronmanMode = 'none';
+  for (const mode of modes) {
+    if (mode && IRONMAN_RANK[mode] > IRONMAN_RANK[best]) {
+      best = mode;
+    }
+  }
+  return best;
 }
 
 function sanitizeSlug(raw: string): string {
@@ -346,6 +363,9 @@ export class GridstoneOrchestrator {
         ?.replace(/\.git$/i, '') ||
       'repo';
     const safeName = derivedName.replace(/[^A-Za-z0-9._-]/g, '-');
+    if (!safeName || safeName === '.' || safeName === '..' || safeName.startsWith('-')) {
+      throw new Error(`Invalid clone folder name: "${derivedName}"`);
+    }
     const destPath = path.join(realParent, safeName);
 
     const res = await safeSpawn('git', ['clone', '--', trimmedUrl, destPath], {
@@ -636,8 +656,11 @@ export class GridstoneOrchestrator {
 
     const runtime: RuntimeId = input.runtime ?? bank?.runtime ?? effectiveConfig?.runtime ?? 'mock';
     const model: string | null = input.model ?? bank?.model ?? effectiveConfig?.model ?? null;
-    const ironmanMode: IronmanMode =
-      input.ironmanMode ?? bank?.ironmanMode ?? settings.ironmanMode ?? 'none';
+    const ironmanMode: IronmanMode = strictestIronmanMode(
+      settings.ironmanMode,
+      bank?.ironmanMode,
+      input.ironmanMode,
+    );
     const approvalMode: ApprovalMode = input.approvalMode ?? bank?.approvalMode ?? 'ask';
     const worktreeMode: WorktreeMode =
       input.worktreeMode ?? bank?.worktreeMode ?? effectiveConfig?.worktreeMode ?? 'git-worktree';
@@ -902,12 +925,16 @@ export class GridstoneOrchestrator {
               return;
             }
             gateReq.signal.addEventListener('abort', onAbort, { once: true });
+            const cleanup = () => {
+              gateReq.signal.removeEventListener('abort', onAbort);
+            };
             this.pendingWaiters.set(permId, {
               permissionId: permId,
               runId: run.id,
               kind: 'gate',
+              cleanup,
               resolveGate: (decision) => {
-                gateReq.signal.removeEventListener('abort', onAbort);
+                cleanup();
                 resolve(decision);
               },
             });
@@ -941,12 +968,34 @@ export class GridstoneOrchestrator {
           });
 
           return new Promise((resolve) => {
+            const abortSignal = req.signal;
+            const onAbort = () => {
+              this.pendingWaiters.delete(permId);
+              this.db.decidePermission(permId, 'expired', 'run cancelled', 'system');
+              resolve({
+                requestId: req.requestId,
+                decision: 'deny',
+                reason: 'run cancelled',
+              });
+            };
+            if (abortSignal?.aborted) {
+              onAbort();
+              return;
+            }
+            abortSignal?.addEventListener('abort', onAbort, { once: true });
+            const cleanup = () => {
+              abortSignal?.removeEventListener('abort', onAbort);
+            };
             this.pendingWaiters.set(permId, {
               permissionId: permId,
               runId: run.id,
               kind: 'tool',
               requestId: req.requestId,
-              resolveTool: resolve,
+              cleanup,
+              resolveTool: (decision) => {
+                cleanup();
+                resolve(decision);
+              },
             });
           });
         },
@@ -994,6 +1043,7 @@ export class GridstoneOrchestrator {
       // Clean up any dangling waiters for this run
       for (const [permId, waiter] of this.pendingWaiters.entries()) {
         if (waiter.runId === run.id) {
+          waiter.cleanup?.();
           this.pendingWaiters.delete(permId);
         }
       }
@@ -1458,7 +1508,29 @@ export class GridstoneOrchestrator {
     return (await handle.runner.steerAll(safeMsg)) > 0;
   }
 
+  private expireWaitersForRun(runId: string, reason: string): void {
+    for (const [permId, waiter] of [...this.pendingWaiters.entries()]) {
+      if (waiter.runId !== runId) continue;
+      this.pendingWaiters.delete(permId);
+      waiter.cleanup?.();
+      this.db.decidePermission(permId, 'expired', reason, 'system');
+      if (waiter.kind === 'gate' && waiter.resolveGate) {
+        waiter.resolveGate({ decision: 'cancel', note: reason });
+      } else if (waiter.kind === 'tool' && waiter.resolveTool) {
+        waiter.resolveTool({
+          requestId: waiter.requestId ?? permId,
+          decision: 'deny',
+          reason,
+        });
+      }
+    }
+    for (const perm of this.db.listPermissions({ status: 'pending', runId })) {
+      this.db.decidePermission(perm.id, 'expired', reason, 'system');
+    }
+  }
+
   async cancelRun(runId: string, reason = 'cancelled by user'): Promise<boolean> {
+    this.expireWaitersForRun(runId, reason);
     const handle = this.activeRuns.get(runId);
     if (!handle) {
       const existing = this.db.getRun(runId);
@@ -2095,6 +2167,23 @@ export class GridstoneOrchestrator {
 
   async stopAll(): Promise<void> {
     const active = [...this.activeRuns.values()];
+    for (const handle of active) {
+      this.expireWaitersForRun(handle.runId, 'server shutdown');
+    }
+    for (const [permId, waiter] of [...this.pendingWaiters.entries()]) {
+      this.pendingWaiters.delete(permId);
+      waiter.cleanup?.();
+      this.db.decidePermission(permId, 'expired', 'server shutdown', 'system');
+      if (waiter.kind === 'gate' && waiter.resolveGate) {
+        waiter.resolveGate({ decision: 'cancel', note: 'server shutdown' });
+      } else if (waiter.kind === 'tool' && waiter.resolveTool) {
+        waiter.resolveTool({
+          requestId: waiter.requestId ?? permId,
+          decision: 'deny',
+          reason: 'server shutdown',
+        });
+      }
+    }
     await Promise.allSettled(active.map((h) => h.runner.cancel('server shutdown')));
     await Promise.allSettled(active.map((h) => h.promise));
   }

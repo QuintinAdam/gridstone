@@ -154,6 +154,114 @@ describe('OllamaAdapter', () => {
     }
     expect(events.some((e) => e.type === 'error' && e.code === 'IRONMAN_VIOLATION')).toBe(true);
   });
+
+  it('rejects null bytes and writes to protected .git subpaths', async () => {
+    const worktree = makeTempDir();
+    fs.mkdirSync(path.join(worktree, '.git', 'hooks'), { recursive: true });
+    fs.mkdirSync(path.join(worktree, '.git', 'info'), { recursive: true });
+
+    let chatCallCount = 0;
+    const baseUrl = await startServer((req, res) => {
+      if (req.url === '/api/chat' && req.method === 'POST') {
+        chatCallCount++;
+        res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+        if (chatCallCount === 1) {
+          res.write(
+            `${JSON.stringify({
+              message: {
+                role: 'assistant',
+                content: '',
+                tool_calls: [
+                  {
+                    function: {
+                      name: 'write_file',
+                      arguments: { path: 'src/a\0b.txt', content: 'x' },
+                    },
+                  },
+                  {
+                    function: {
+                      name: 'write_file',
+                      arguments: { path: '.git/hooks/pre-commit', content: '#!/bin/sh\n' },
+                    },
+                  },
+                  {
+                    function: {
+                      name: 'write_file',
+                      arguments: { path: '.git/config', content: '[core]\n' },
+                    },
+                  },
+                  {
+                    function: {
+                      name: 'write_file',
+                      arguments: { path: '.git/config.lock', content: '' },
+                    },
+                  },
+                  {
+                    function: {
+                      name: 'write_file',
+                      arguments: { path: '.git/info/attributes', content: '* -text\n' },
+                    },
+                  },
+                ],
+              },
+              done: false,
+            })}\n`,
+          );
+          res.end(`${JSON.stringify({ done: true, prompt_eval_count: 10, eval_count: 10 })}\n`);
+        } else {
+          res.end(
+            `${JSON.stringify({
+              message: { role: 'assistant', content: 'done' },
+              done: true,
+              prompt_eval_count: 5,
+              eval_count: 5,
+            })}\n`,
+          );
+        }
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const adapter = new OllamaAdapter({ baseUrl });
+    const handle = await adapter.startTurn(baseReq(worktree, { approvalMode: 'yolo' }));
+    const toolEnds: Array<Extract<NormalizedAgentEvent, { type: 'tool_end' }>> = [];
+    for await (const evt of handle.events) {
+      if (evt.type === 'tool_end') toolEnds.push(evt);
+    }
+
+    expect(toolEnds).toHaveLength(5);
+    expect(toolEnds.every((t) => t.isError)).toBe(true);
+    expect(toolEnds[0]?.outputPreview).toContain('null byte');
+    expect(toolEnds.slice(1).every((t) => t.outputPreview.includes('protected git path'))).toBe(
+      true,
+    );
+    expect(fs.existsSync(path.join(worktree, '.git', 'hooks', 'pre-commit'))).toBe(false);
+    expect(fs.existsSync(path.join(worktree, '.git', 'config'))).toBe(false);
+    expect(fs.existsSync(path.join(worktree, '.git', 'config.lock'))).toBe(false);
+    expect(fs.existsSync(path.join(worktree, '.git', 'info', 'attributes'))).toBe(false);
+  });
+
+  it('refuses HTTP redirects on loopback fetch calls', async () => {
+    let targetHit = false;
+    const targetUrl = await startServer((_req, res) => {
+      targetHit = true;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ version: '0.6.2', models: [{ name: 'secret' }] }));
+    });
+    const baseUrl = await startServer((_req, res) => {
+      res.writeHead(302, { Location: `${targetUrl}/api/version` });
+      res.end();
+    });
+
+    const adapter = new OllamaAdapter({ baseUrl });
+    const auth = await adapter.checkAuth();
+    expect(auth.state).toBe('daemon_stopped');
+    expect(targetHit).toBe(false);
+    await expect(adapter.listModels()).resolves.toEqual([]);
+    expect(targetHit).toBe(false);
+  });
 });
 
 describe('LocalOpenAiAdapter', () => {
@@ -221,5 +329,25 @@ describe('LocalOpenAiAdapter', () => {
     const ping = await adapter.healthPing();
     expect(ping.ok).toBe(false);
     expect(ping.errorCode).toBe('NETWORK_BLOCKED');
+  });
+
+  it('refuses HTTP redirects on loopback fetch calls', async () => {
+    let targetHit = false;
+    const targetUrl = await startServer((_req, res) => {
+      targetHit = true;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'leaked' }] }));
+    });
+    const baseUrl = await startServer((_req, res) => {
+      res.writeHead(302, { Location: `${targetUrl}/v1/models` });
+      res.end();
+    });
+
+    const adapter = new LocalOpenAiAdapter({ baseUrl });
+    const auth = await adapter.checkAuth();
+    expect(auth.state).toBe('daemon_stopped');
+    expect(targetHit).toBe(false);
+    await expect(adapter.listModels()).resolves.toEqual([]);
+    expect(targetHit).toBe(false);
   });
 });

@@ -240,7 +240,9 @@ final class GridstoneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
   private func setupWindow() {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .default()
+    #if DEBUG
     config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+    #endif
 
     webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 820), configuration: config)
     webView.navigationDelegate = self
@@ -327,6 +329,16 @@ final class GridstoneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gridstone", isDirectory: true)
   }
 
+  private func isStrictLoopbackHTTPURL(_ url: URL) -> Bool {
+    guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+      return false
+    }
+    guard let host = url.host?.lowercased() else {
+      return false
+    }
+    return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
+  }
+
   private func readExistingLock() -> DaemonInfo? {
     let lockURL = gridstoneHomeURL().appendingPathComponent("daemon.lock")
     guard let data = try? Data(contentsOf: lockURL),
@@ -342,7 +354,7 @@ final class GridstoneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     let port = (json["port"] as? NSNumber)?.intValue ?? 4370
     let token = (json["token"] as? String) ?? (json["localToken"] as? String) ?? ""
     let urlString = (json["url"] as? String) ?? "http://\(host):\(port)"
-    guard let url = URL(string: urlString), !token.isEmpty else {
+    guard let url = URL(string: urlString), isStrictLoopbackHTTPURL(url), !token.isEmpty else {
       return nil
     }
     return DaemonInfo(pid: pid, host: host, port: port, url: url, token: token, supervised: false)
@@ -454,7 +466,8 @@ final class GridstoneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
       let jsonText = String(trimmed.dropFirst("GRIDSTONE_READY ".count))
       guard let data = jsonText.data(using: .utf8),
         let payload = try? JSONDecoder().decode(ReadyPayload.self, from: data),
-        let url = URL(string: payload.url)
+        let url = URL(string: payload.url),
+        isStrictLoopbackHTTPURL(url)
       else {
         continue
       }
@@ -495,6 +508,10 @@ final class GridstoneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
   }
 
   private func exchangeLocalAuthAndLoad(_ info: DaemonInfo) {
+    guard isStrictLoopbackHTTPURL(info.url) else {
+      loadPlaceholderHtml(message: "Refused non-loopback daemon URL.")
+      return
+    }
     let authURL = info.url.appendingPathComponent("auth/local")
     var req = URLRequest(url: authURL)
     req.httpMethod = "POST"
@@ -609,15 +626,20 @@ final class GridstoneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
       return
     }
 
-    if type == "event", let kind = json["kind"] as? String, kind == "permission" {
-      let payload = json["payload"] as? [String: Any] ?? [:]
-      let permId = (payload["id"] as? String) ?? UUID().uuidString
-      let status = (payload["status"] as? String) ?? "pending"
+    if type == "event",
+      let event = json["event"] as? [String: Any],
+      let kind = event["kind"] as? String,
+      kind == "permission"
+    {
+      let payload = event["payload"] as? [String: Any] ?? [:]
+      let perm = (payload["permission"] as? [String: Any]) ?? payload
+      let permId = (perm["id"] as? String) ?? UUID().uuidString
+      let status = (perm["status"] as? String) ?? "pending"
       if status == "pending" {
         if !seenPermissionIds.contains(permId) {
           seenPermissionIds.insert(permId)
           updatePendingBadge(pendingCount + 1)
-          let title = (payload["title"] as? String) ?? "Approval required"
+          let title = (perm["title"] as? String) ?? "Approval required"
           postPermissionNotification(
             title: "Gridstone — Needs You",
             body: title,
@@ -625,6 +647,7 @@ final class GridstoneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
           )
         }
       } else if seenPermissionIds.contains(permId) {
+        seenPermissionIds.remove(permId)
         updatePendingBadge(max(0, pendingCount - 1))
       }
     }
@@ -668,7 +691,10 @@ final class GridstoneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     for navigationAction: WKNavigationAction,
     windowFeatures: WKWindowFeatures
   ) -> WKWebView? {
-    if let url = navigationAction.request.url {
+    if let url = navigationAction.request.url,
+      let scheme = url.scheme?.lowercased(),
+      scheme == "http" || scheme == "https"
+    {
       NSWorkspace.shared.open(url)
     }
     return nil

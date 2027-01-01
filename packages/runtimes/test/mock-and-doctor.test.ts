@@ -187,7 +187,7 @@ describe('registry, doctor, and security invariants', () => {
     expect(report.summary.total).toBe(2);
     expect(report.summary.authenticated).toBe(1);
     const claudeEntry = report.runtimes.find((r) => r.runtimeId === 'claude')!;
-    expect(claudeEntry.auth.accountLabel).toBe('o***@example.com [ORG]');
+    expect(claudeEntry.auth.accountLabel).toBe('[redacted] [ORG]');
     expect(claudeEntry.auth.warnings[0]).toBe('session [UUID]');
 
     const agyEntry = report.runtimes.find((r) => r.runtimeId === 'agy')!;
