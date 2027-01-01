@@ -44,6 +44,7 @@ win:
   icon: ../../assets/app-icon-1024.png
 
 linux:
+  executableName: gridstone
   target:
     - AppImage
     - deb

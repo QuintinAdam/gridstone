@@ -66,9 +66,8 @@ jobs:
       - name: Package Electron desktop installers
         shell: bash
         env:
-          # Optional signing/notarization secrets (unsigned build proceeds when unset)
-          CSC_LINK: ${{ matrix.platform == 'mac' && secrets.MAC_CSC_LINK || matrix.platform == 'win' && secrets.WIN_CSC_LINK || '' }}
-          CSC_KEY_PASSWORD: ${{ matrix.platform == 'mac' && secrets.MAC_CSC_KEY_PASSWORD || matrix.platform == 'win' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+          RAW_CSC_LINK: ${{ matrix.platform == 'mac' && secrets.MAC_CSC_LINK || matrix.platform == 'win' && secrets.WIN_CSC_LINK || '' }}
+          RAW_CSC_KEY_PASSWORD: ${{ matrix.platform == 'mac' && secrets.MAC_CSC_KEY_PASSWORD || matrix.platform == 'win' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -78,6 +77,12 @@ jobs:
           if [ ! -f packages/desktop/package.json ]; then
             echo "::error::packages/desktop/package.json not found"
             exit 1
+          fi
+          if [ -n "$RAW_CSC_LINK" ]; then
+            export CSC_LINK="$RAW_CSC_LINK"
+            export CSC_KEY_PASSWORD="$RAW_CSC_KEY_PASSWORD"
+          else
+            unset CSC_LINK CSC_KEY_PASSWORD || true
           fi
           pnpm --filter @gridstone/desktop build
           pnpm --filter @gridstone/desktop exec electron-builder ${{ matrix.builder_args }} --publish never
