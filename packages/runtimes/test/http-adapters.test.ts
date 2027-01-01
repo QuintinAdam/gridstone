@@ -1,0 +1,225 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import type { NormalizedAgentEvent, TurnRequest } from '@gridstone/core';
+import { afterEach, describe, expect, it } from 'vitest';
+import { LocalOpenAiAdapter, OllamaAdapter } from '../src/index.js';
+
+const servers: http.Server[] = [];
+const tempDirs: string[] = [];
+
+async function startServer(
+  handler: (req: http.IncomingMessage, res: http.ServerResponse) => void,
+): Promise<string> {
+  const server = http.createServer(handler);
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as AddressInfo;
+  return `http://127.0.0.1:${addr.port}`;
+}
+
+function makeTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-http-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function baseReq(worktreePath: string, overrides: Partial<TurnRequest> = {}): TurnRequest {
+  return {
+    taskId: 't-http',
+    turnId: 'turn-http',
+    worktreePath,
+    prompt: 'Write a greeting file',
+    approvalMode: 'ask',
+    ironmanMode: true,
+    ...overrides,
+  };
+}
+
+afterEach(async () => {
+  while (servers.length > 0) {
+    const s = servers.pop()!;
+    await new Promise<void>((resolve) => s.close(() => resolve()));
+  }
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('OllamaAdapter', () => {
+  it('streams NDJSON, executes contained tool loop with permission gating, and reports $0.00 cost', async () => {
+    let chatCallCount = 0;
+    const baseUrl = await startServer((req, res) => {
+      if (req.url === '/api/version') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ version: '0.6.2' }));
+        return;
+      }
+      if (req.url === '/api/tags') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ models: [{ name: 'qwen2.5-coder:7b' }] }));
+        return;
+      }
+      if (req.url === '/api/chat' && req.method === 'POST') {
+        chatCallCount++;
+        res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+        if (chatCallCount === 1) {
+          res.write(
+            `${JSON.stringify({
+              message: {
+                role: 'assistant',
+                content: '',
+                tool_calls: [
+                  {
+                    function: {
+                      name: 'write_file',
+                      arguments: { path: 'greeting.txt', content: 'hello local' },
+                    },
+                  },
+                  {
+                    function: {
+                      name: 'read_file',
+                      arguments: { path: '../escape.txt' },
+                    },
+                  },
+                ],
+              },
+              done: false,
+            })}\n`,
+          );
+          res.end(`${JSON.stringify({ done: true, prompt_eval_count: 100, eval_count: 30 })}\n`);
+        } else {
+          res.write(
+            `${JSON.stringify({
+              message: { role: 'assistant', thinking: 'done writing', content: 'File created.' },
+              done: false,
+            })}\n`,
+          );
+          res.end(`${JSON.stringify({ done: true, prompt_eval_count: 120, eval_count: 20 })}\n`);
+        }
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const worktree = makeTempDir();
+    const adapter = new OllamaAdapter({ baseUrl });
+
+    const auth = await adapter.checkAuth();
+    expect(auth.state).toBe('authenticated');
+    expect(auth.version).toBe('0.6.2');
+    expect(await adapter.listModels()).toEqual(['qwen2.5-coder:7b']);
+
+    const handle = await adapter.startTurn(baseReq(worktree));
+    const events: NormalizedAgentEvent[] = [];
+    for await (const evt of handle.events) {
+      events.push(evt);
+      if (evt.type === 'permission_request') {
+        await handle.respondToPermission({
+          requestId: evt.requestId,
+          decision: 'allow_once',
+        });
+      }
+    }
+
+    expect(fs.readFileSync(path.join(worktree, 'greeting.txt'), 'utf8')).toBe('hello local');
+    const escapeEnd = events.find(
+      (e): e is Extract<NormalizedAgentEvent, { type: 'tool_end' }> =>
+        e.type === 'tool_end' && e.toolName === 'read_file',
+    );
+    expect(escapeEnd?.isError).toBe(true);
+    expect(escapeEnd?.outputPreview).toContain('escapes the assigned worktree');
+
+    const usage = events.find(
+      (e): e is Extract<NormalizedAgentEvent, { type: 'usage_update' }> =>
+        e.type === 'usage_update',
+    );
+    expect(usage?.usage.costUsd).toBe(0);
+    expect(usage?.usage.costSource).toBe('local_free');
+  });
+
+  it('blocks non-loopback endpoints under Ironman loopback validation', async () => {
+    const adapter = new OllamaAdapter({ baseUrl: 'http://remote.example.com:11434' });
+    const auth = await adapter.checkAuth();
+    expect(auth.state).toBe('misconfigured');
+    expect(auth.error).toContain('blocked');
+
+    const handle = await adapter.startTurn(baseReq(makeTempDir()));
+    const events: NormalizedAgentEvent[] = [];
+    for await (const evt of handle.events) {
+      events.push(evt);
+    }
+    expect(events.some((e) => e.type === 'error' && e.code === 'IRONMAN_VIOLATION')).toBe(true);
+  });
+});
+
+describe('LocalOpenAiAdapter', () => {
+  it('streams SSE deltas with reasoning_content, usage, and $0.00 cost', async () => {
+    const baseUrl = await startServer((req, res) => {
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'mlx-community/Qwen2.5-Coder-7B' }] }));
+        return;
+      }
+      if (req.url === '/v1/chat/completions' && req.method === 'POST') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: 'Thinking...' } }] })}\n\n`,
+        );
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Hello ' } }] })}\n\n`);
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: 'MLX!' } }], usage: { prompt_tokens: 45, completion_tokens: 12 } })}\n\n`,
+        );
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const adapter = new LocalOpenAiAdapter({ baseUrl });
+    const auth = await adapter.checkAuth();
+    expect(auth.state).toBe('authenticated');
+    expect(await adapter.listModels()).toEqual(['mlx-community/Qwen2.5-Coder-7B']);
+
+    const handle = await adapter.startTurn(baseReq(makeTempDir()));
+    const events: NormalizedAgentEvent[] = [];
+    for await (const evt of handle.events) {
+      events.push(evt);
+    }
+
+    expect(events.some((e) => e.type === 'thinking_delta' && e.text === 'Thinking...')).toBe(true);
+    const fullText = events
+      .filter(
+        (e): e is Extract<NormalizedAgentEvent, { type: 'text_delta' }> => e.type === 'text_delta',
+      )
+      .map((e) => e.text)
+      .join('');
+    expect(fullText).toBe('Hello MLX!');
+
+    const usage = events.find(
+      (e): e is Extract<NormalizedAgentEvent, { type: 'usage_update' }> =>
+        e.type === 'usage_update',
+    );
+    expect(usage?.usage).toMatchObject({
+      inputTokens: 45,
+      outputTokens: 12,
+      costUsd: 0,
+      costSource: 'local_free',
+    });
+  });
+
+  it('rejects DNS rebinding on localhost', async () => {
+    const adapter = new LocalOpenAiAdapter({
+      baseUrl: 'http://localhost:8080',
+      hostLookup: async () => [{ address: '198.51.100.10', family: 4 }],
+    });
+    const ping = await adapter.healthPing();
+    expect(ping.ok).toBe(false);
+    expect(ping.errorCode).toBe('NETWORK_BLOCKED');
+  });
+});
